@@ -169,8 +169,9 @@ Use the `services` section of the output. After a verified migration, set
 
 1. Bind the `$JUPITER/huggingface` dataset (HF_HOME: hub cache and HF token) read-only
    at `/hf`. The app is reachable only behind the portal's login. Its root is
-   root-owned 0700 and the token 0600, so give UID 568 read access with non-recursive
-   ACL entries (`USER 568 r-x` on the root, `USER 568 r--` on `token`). Make `hub/` and
+   root-owned 0700 and the token 0600, so give UID 568 read access without recursion:
+   an ACL entry `USER 568 r-x` (and mask) on the root, and `token` as `root:apps` 0640
+   (TrueNAS refuses a named-user ACL entry on the file while group root can't traverse). Make `hub/` and
    the snapshots and blobs of the models you run readable by UID 568. Download models separately (see TrueNAS-ComfyUI's README for the
    `uv` container).
 2. Confirm NVIDIA support is enabled and the 2080 Ti appears under Apps. Compose

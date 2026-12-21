@@ -21,7 +21,7 @@ services:
     volumes:
       # The whole HF_HOME (hub cache and token), read-only. The token is used for Hub
       # metadata lookups (private repos); the portal's login is the gate. uid 568 needs
-      # read access to the dataset root and the token (non-recursive ACL entries).
+      # read access to the dataset root (ACL entry) and the token (root:apps 0640).
       - type: bind
         source: ${JUPITER:-/mnt/pool1/Jupiter}/huggingface
         target: /hf
