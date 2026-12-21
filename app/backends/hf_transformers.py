@@ -190,7 +190,8 @@ def dict_schema(option, repo, revision, value):
     return None
 
 
-def load(task, repo, revision, device, dtype, trust_remote_code):
+def load(task, repo, revision, device, dtype, trust_remote_code, memory=None):
+    # memory: the diffusers memory options; transformers pipelines don't use them.
     return pipeline(task, model=repo, revision=hub.resolve_revision(repo, revision),
                     device=device, dtype=DTYPES[dtype],
                     trust_remote_code=trust_remote_code)

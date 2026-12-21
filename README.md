@@ -58,6 +58,14 @@ API for scripts.
 - **One model at a time, loaded on Run.** Run loads the picked model if it isn't the
   loaded one, unloading the previous model, and keeps it for later runs. Runs share one
   queue, so jobs never overlap on the GPU.
+- **Memory options for diffusers pipelines** (Input → Memory), from diffusers'
+  [memory guide](https://huggingface.co/docs/diffusers/optimization/memory) for one GPU:
+  offloading (`enable_model_cpu_offload`, `enable_sequential_cpu_offload` or
+  `enable_group_offload` leaf-level with CUDA streams; CUDA only, instead of `.to(device)`),
+  `vae.enable_slicing()`, `vae.enable_tiling()`, fp8 layerwise casting of the transformer or
+  UNet, and `channels_last` for a UNet. They apply when the pipeline loads, so a change
+  reloads it. Multi-GPU `device_map`, sharded checkpoints and attention backends (extra
+  libraries) are left out. `/run` takes them as optional trailing arguments.
 - **No ffmpeg.** Audio and video files are decoded with PyAV.
 - **Whisper long-form with timestamps** (`return_timestamps: true`, no
   `chunk_length_s`) skips the pipeline's decoding and calls `generate(...,

@@ -113,12 +113,44 @@ def dict_schema(option, repo, revision, value):
     return None  # dict options (cross_attention_kwargs...) are key/value tables
 
 
-def load(task, repo, revision, device, dtype, trust_remote_code):
+# Offloading choices, from the diffusers memory guide (optimization/memory).
+OFFLOAD = ["none", "model", "sequential", "group"]
+
+
+def load(task, repo, revision, device, dtype, trust_remote_code, memory=None):
+    """Load the pipeline and apply the memory options of the diffusers memory guide, in its
+    order: layerwise casting and channels_last on the denoiser, VAE slicing and tiling, then
+    either an offload method (which places the parts itself; never .to(device) first) or
+    .to(device). Offloading applies on CUDA only."""
+    memory = memory or {}
     cls = pipeline_class(task, repo, revision)
     pipe = cls.from_pretrained(repo, revision=hub.resolve_revision(repo, revision),
                                dtype=DTYPES[dtype],
                                local_files_only=True)
     pipe.set_progress_bar_config(disable=True)
+    denoiser = getattr(pipe, "transformer", None) or getattr(pipe, "unet", None)
+    if memory.get("layerwise_fp8") and hasattr(denoiser, "enable_layerwise_casting"):
+        # fp8 storage, upcast to the run dtype for compute.
+        denoiser.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn,
+                                          compute_dtype=DTYPES[dtype])
+    if memory.get("channels_last") and getattr(pipe, "unet", None) is not None:
+        pipe.unet.to(memory_format=torch.channels_last)
+    vae = getattr(pipe, "vae", None)
+    if memory.get("vae_slicing") and hasattr(vae, "enable_slicing"):
+        vae.enable_slicing()
+    if memory.get("vae_tiling") and hasattr(vae, "enable_tiling"):
+        vae.enable_tiling()
+    offload = memory.get("offload", "none")
+    if offload != "none" and device.startswith("cuda"):
+        if offload == "model":
+            pipe.enable_model_cpu_offload()
+        elif offload == "sequential":
+            pipe.enable_sequential_cpu_offload()
+        elif offload == "group":
+            pipe.enable_group_offload(onload_device=torch.device(device),
+                                      offload_device=torch.device("cpu"),
+                                      offload_type="leaf_level", use_stream=True)
+        return pipe
     return pipe.to(device)
 
 

@@ -375,8 +375,16 @@ def end_download(repo, revision):
     return choices, gr.update(visible=False), can_download(repo, revision)
 
 
-def _model_key(task, repo, revision, device, dtype):
-    """Normalize the picker into (library, task, repo, revision, device, dtype)."""
+def _memory(offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last):
+    """The diffusers memory options as a hashable part of the model key."""
+    return (("offload", offload or "none"), ("vae_slicing", bool(vae_slicing)),
+            ("vae_tiling", bool(vae_tiling)), ("layerwise_fp8", bool(layerwise_fp8)),
+            ("channels_last", bool(channels_last)))
+
+
+def _model_key(task, repo, revision, device, dtype, memory=()):
+    """Normalize the picker into (library, task, repo, revision, device, dtype, memory);
+    memory only counts for diffusers models (a change reloads the pipeline)."""
     repo = clean_repo(repo)
     if not repo:
         raise gr.Error("Enter a repo id")
@@ -400,19 +408,21 @@ def _model_key(task, repo, revision, device, dtype):
         dtype = "float16" if device.startswith("cuda") else "float32"
     if device == "cpu" and dtype == "float16":
         dtype = "float32"  # fp16 on CPU is slow or unsupported
-    return info["library"], task, repo, (revision or "").strip() or None, device, dtype
+    memory = memory if info["library"] == "diffusers" else ()
+    return info["library"], task, repo, (revision or "").strip() or None, device, dtype, memory
 
 
 def _ensure_loaded(key):
     """Return the pipeline for key, loading it (and unloading any other) if needed. Hold LOCK."""
     if STATE["key"] == key:
         return STATE["pipe"]
-    library, task, repo, revision, device, dtype = key
+    library, task, repo, revision, device, dtype, memory = key
     _unload()
     try:
         # Remote code is never run: a repo's own Python would run with the HF token and a
         # writable cache.
-        pipe = backends.get(library).load(task, repo, revision, device, dtype, False)
+        pipe = backends.get(library).load(task, repo, revision, device, dtype, False,
+                                          memory=dict(memory))
     except Exception as e:
         _unload()
         raise gr.Error(f"Loading {repo} as {task} failed: {type(e).__name__}: {e}")
@@ -423,9 +433,11 @@ def _ensure_loaded(key):
 
 
 def run(task, repo, revision, device, dtype, text, image, image2, audio, video, start, end,
-        options_json):
+        options_json, offload="none", vae_slicing=False, vae_tiling=False, layerwise_fp8=False,
+        channels_last=False):
     """Load the picked model if it isn't the loaded one, then run it on the inputs."""
-    key = _model_key(task, repo, revision, device, dtype)
+    memory = _memory(offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last)
+    key = _model_key(task, repo, revision, device, dtype, memory)
     library, task = key[0], key[1]
     try:
         opts = {k: v for k, v in json.loads(options_json or "{}").items() if v is not None}
@@ -541,6 +553,28 @@ def build():
                     for comp in comps:
                         comp.change(sync, comps, options, api_name=False)
 
+                # The diffusers memory guide's single-GPU options; applied when the pipeline
+                # loads, so changing one reloads it on the next Run.
+                with gr.Accordion("Memory (diffusers pipelines)", open=False):
+                    with gr.Row():
+                        offload = gr.Radio(
+                            ["none", "model", "sequential", "group"], value="none",
+                            label="Offloading (CUDA)",
+                            info="model: one component on the GPU at a time. sequential: layer "
+                                 "by layer, least memory, very slow. group: layers with CUDA "
+                                 "streams, needs about 2x the model size in RAM.")
+                    with gr.Row():
+                        vae_slicing = gr.Checkbox(label="VAE slicing",
+                                                  info="Decode a batch one image at a time.")
+                        vae_tiling = gr.Checkbox(label="VAE tiling",
+                                                 info="Decode large images in tiles; tones may "
+                                                      "vary slightly between tiles.")
+                        layerwise_fp8 = gr.Checkbox(label="Layerwise casting (fp8)",
+                                                    info="Store transformer/UNet weights in fp8, "
+                                                         "compute in the dtype; may lower quality.")
+                        channels_last = gr.Checkbox(label="channels_last (UNet)",
+                                                    info="UNet memory format; may be faster or "
+                                                         "slower.")
                 run_btn = gr.Button("Run", variant="primary", size="lg")
 
             # Results: shown once Run is clicked, hidden again when the task or model changes.
@@ -593,7 +627,8 @@ def build():
         for event in (task.change, repo.change):
             event(lambda: gr.update(visible=False), None, results, api_name=False, queue=False)
         run_btn.click(run, [task, repo, revision, device, dtype,
-                            text, image, image2, audio, video, start, end, options],
+                            text, image, image2, audio, video, start, end, options,
+                            offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last],
                       [status, task, out_json, out_images, out_audio, out_srt,
                        out_text, out_label, out_highlight, out_annotated],
                       api_name="run", concurrency_id="model", concurrency_limit=1)
