@@ -335,7 +335,7 @@ def can_download(repo, revision=None):
     return gr.update(visible=bool(clean_repo(repo)) and local_info(repo, revision) is None)
 
 
-def download(repo, revision, progress=gr.Progress()):
+def download(repo, revision, progress=gr.Progress(track_tqdm=True)):
     """Download a repo into the HF cache (with the HF token, so accepted gated repos work).
     The app runs offline (HF_HUB_OFFLINE=1); only this call goes online, holding the model
     lock so nothing loads meanwhile."""
@@ -356,8 +356,22 @@ def download(repo, revision, progress=gr.Progress()):
             raise gr.Error(f"Download of {repo} failed: {type(e).__name__}: {e}")
         finally:
             hf_constants.HF_HUB_OFFLINE = offline
-    # Re-commit the id: repo.change then sees the cached model and shows Input.
-    return f"Downloaded `{repo}`.", gr.update(choices=repo_choices(), value=repo)
+    return f"Downloaded `{repo}`."
+
+
+def start_download():
+    """Swap the Download button for the progress area while a download runs."""
+    return gr.update(visible=False), gr.update(visible=True, value="")
+
+
+def end_download(repo, revision):
+    """After a download (or a failed one): hide the progress area, refresh the cached-model
+    suggestions, and re-commit the id so repo.change sees the cached model and shows Input;
+    the button comes back only if the repo still isn't cached."""
+    repo = clean_repo(repo)
+    cached = bool(repo) and local_info(repo, revision) is not None
+    choices = gr.update(choices=repo_choices(), value=repo) if cached else gr.update()
+    return choices, gr.update(visible=False), can_download(repo, revision)
 
 
 def _model_key(task, repo, revision, device, dtype):
@@ -479,6 +493,9 @@ def build():
         libs_out = gr.JSON(visible=False)
         repo_note = gr.Markdown(HINT, elem_classes="hint")
         download_btn = gr.Button("Download to cache", visible=False, size="sm")
+        # Takes the button's place during a download: the only component that shows the
+        # download's progress bar, so the picker and the status line stay as they are.
+        download_progress = gr.Markdown(visible=False, min_height=40)
         status = gr.Markdown(STATE["status"])
 
         # Input and Results appear only once a model is decided: a cached repo with a task.
@@ -576,8 +593,12 @@ def build():
         demo.load(lambda: gr.update(choices=repo_choices()), None, repo, api_name=False)
         repo.change(can_download, [repo, revision], download_btn, api_name=False, queue=False)
         revision.submit(can_download, [repo, revision], download_btn, api_name=False, queue=False)
-        download_btn.click(download, [repo, revision], [status, repo], api_name="download",
-                           concurrency_id="model", concurrency_limit=1)
+        download_btn.click(start_download, None, [download_btn, download_progress],
+                           api_name=False, queue=False) \
+            .then(download, [repo, revision], download_progress, api_name="download",
+                  show_progress="full", concurrency_id="model", concurrency_limit=1) \
+            .then(end_download, [repo, revision], [repo, download_progress, download_btn],
+                  api_name=False, queue=False, show_progress="hidden")
         unload_btn.click(unload, None, status, api_name="unload",
                          concurrency_id="model", concurrency_limit=1)
         libs_btn.click(backends.imported_libraries, None, libs_out, api_name="libraries")
