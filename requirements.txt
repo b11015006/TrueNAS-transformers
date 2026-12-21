@@ -1,0 +1,7 @@
+transformers==5.27.1
+diffusers==0.43.0
+accelerate==1.16.0
+gradio==6.34.0
+av==19.1.0
+sentencepiece
+protobuf

@@ -1,0 +1,35 @@
+services:
+  transformers:
+    image: ghcr.io/b11015006/truenas-transformers:latest
+    init: true
+    restart: unless-stopped
+    ports:
+      - "192.168.1.64:7860:7860"
+    mem_limit: 12g
+    memswap_limit: 12g
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # Optional login for the UI and API; set both to enable it.
+      APP_USERNAME: ${APP_USERNAME:-}
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      # Comma-separated repo ids allowed to run their own code (trust_remote_code).
+      TRUST_REMOTE_CODE_REPOS: ""
+      # Hub metadata lookups for repo ids that are not cached (no weights); "off" disables.
+      HUB_METADATA_URL: https://huggingface.co
+    volumes:
+      # The Hub cache only: never the dataset root, which holds the HF token.
+      - type: bind
+        source: ${JUPITER:-/mnt/pool1/Jupiter}/huggingface/hub
+        target: /hf/hub
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
