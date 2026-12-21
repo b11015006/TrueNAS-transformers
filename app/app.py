@@ -27,35 +27,6 @@ BOXES = ["text", "image", "image2", "audio", "video"]
 # Input box labels; diffusers calls the text a prompt and the second image a mask.
 DEFAULT_LABELS = {"text": "Text", "image": "Image", "image2": "Second image"}
 BOX_LABELS = {"diffusers": {"text": "Prompt", "image2": "Mask (white = repaint)"}}
-# Model picker: one-line labels, and long values cut with an ellipsis instead of
-# widening their column.
-CSS = """
-.picker { align-items: flex-start; }
-.picker .cell { gap: 6px !important; min-width: 0; }
-.cell-label, .cell-label * { margin: 0 !important; padding: 0 !important; line-height: 1.5;
-                             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.picker input { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.picker button { min-height: 42px; white-space: nowrap; }
-.hint { opacity: 0.7; font-size: var(--text-sm); }
-/* Download progress: Gradio's progress overlay lays itself over its component and
-   scrolls when the text is longer; here it sits in the flow, so the area grows with the
-   bars (one line per bar) and nothing scrolls. */
-.dl-progress, .dl-progress > * { height: auto !important; max-height: none !important;
-                                 overflow: hidden !important; }
-.dl-progress .wrap { position: relative !important; inset: auto !important;
-                     overflow: hidden !important; padding: var(--size-2) 0; }
-/* The counters line (progress-text, with meta-text or meta-text-center) is pinned to the
-   bottom right over the bar; put it on its own line below instead. */
-.dl-progress .progress-text { position: static !important; inset: auto !important; }
-.section { border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg);
-           padding: var(--spacing-xl) !important; }
-.opts { align-items: flex-start; }
-.opt { gap: 6px !important; min-width: 0; }
-.opt-desc, .opt-desc * { font-size: var(--text-sm) !important; opacity: 0.7; margin: 0 !important;
-                         line-height: 1.4; }
-.opt-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
-            overflow: hidden; }
-"""
 
 
 HINT = ("Pick a task to filter the cached models, or type any Hub repo id and press Enter "
@@ -179,18 +150,15 @@ def task_view(task, repo=None, revision=None):
 
 
 def option_field(f):
-    """One option as a column: its name on one line, the input, then the description.
-    Names never wrap and descriptions sit below the inputs (cut after three lines), so
-    the inputs in a row stay level however long a description is."""
+    """One option: Gradio's own label (the option name) and info text (its description)."""
     kind, value = f["kind"], f["value"]
     wide = kind == "json" and isinstance(value, (dict, list)) and len(fields.display(f)) > 40
-    with gr.Column(scale=2 if wide else 1, min_width=340 if wide else 240, elem_classes="cell opt"):
-        gr.Markdown(f"**{f['name']}**", elem_classes="cell-label")
+    with gr.Column(scale=2 if wide else 1, min_width=340 if wide else 240):
         # interactive is explicit: Gradio infers it from event inputs, and inside gr.render
         # it decides before the fields' change listeners exist, leaving them read-only.
-        kw = {"show_label": False, "container": False, "interactive": True}
+        kw = {"label": f["name"], "info": f["help"] or None, "interactive": True}
         if kind == "bool" and isinstance(value, bool):
-            comp = gr.Checkbox(value=value, label="on", **{**kw, "show_label": True})
+            comp = gr.Checkbox(value=value, **kw)
         elif kind == "bool":
             comp = gr.Dropdown(["", "true", "false"], value="", **kw)
         elif kind == "choice":
@@ -202,8 +170,6 @@ def option_field(f):
         else:
             placeholder = {"int": "integer", "float": "number"}.get(kind, "")
             comp = gr.Textbox(fields.display(f), placeholder=placeholder, **kw)
-        if f["help"]:
-            gr.Markdown(f["help"], elem_classes="opt-desc")
     return comp
 
 
@@ -213,17 +179,17 @@ def dict_option_block(backend, f, repo, revision):
     specs = backend.dict_schema(f["name"], repo, revision, f["value"]) if repo else None
     with gr.Accordion(f["name"], open=False):  # only "Options" starts open
         if f["help"]:
-            gr.Markdown(f["help"], elem_classes="hint")
+            gr.Markdown(f["help"])
         if specs:
             shown = [s for s in specs if s.get("shown")]
             rest = [s for s in specs if not s.get("shown")]
             comps = []
             if shown:
-                with gr.Row(equal_height=False, elem_classes="opts"):
+                with gr.Row(equal_height=False):
                     comps += [option_field(s) for s in shown]
             if rest:
                 with gr.Accordion(f"More ({len(rest)})", open=False):
-                    with gr.Row(equal_height=False, elem_classes="opts"):
+                    with gr.Row(equal_height=False):
                         comps += [option_field(s) for s in rest]
             return f["name"], shown + rest, comps
         value = f["value"] if isinstance(f["value"], dict) else {}
@@ -345,7 +311,21 @@ def can_download(repo, revision=None):
     return gr.update(visible=bool(clean_repo(repo)) and local_info(repo, revision) is None)
 
 
-def download(repo, revision, progress=gr.Progress(track_tqdm=True)):
+def _files_bar(progress, repo):
+    """A tqdm class for snapshot_download's files bar that reports to Gradio's progress."""
+    from tqdm.auto import tqdm
+
+    class FilesBar(tqdm):
+        def update(self, n=1):
+            shown = super().update(n)
+            if self.total and self.unit != "B":  # the files bar, not the byte bars
+                progress(self.n / self.total, desc=f"Downloading {repo}: {self.n} of {self.total} files")
+            return shown
+
+    return FilesBar
+
+
+def download(repo, revision, progress=gr.Progress()):
     """Download a repo into the HF cache (with the HF token, so accepted gated repos work).
     The app runs offline (HF_HUB_OFFLINE=1); only this call goes online, holding the model
     lock so nothing loads meanwhile."""
@@ -361,7 +341,9 @@ def download(repo, revision, progress=gr.Progress(track_tqdm=True)):
         try:
             files = HfApi().list_repo_files(repo, revision=revision)
             ignore = DOWNLOAD_IGNORE + (PICKLED if any(f.endswith(".safetensors") for f in files) else [])
-            snapshot_download(repo, revision=revision, ignore_patterns=ignore)
+            # One bar (files fetched) in Gradio's progress display.
+            snapshot_download(repo, revision=revision, ignore_patterns=ignore,
+                              tqdm_class=_files_bar(progress, repo))
         except Exception as e:
             raise gr.Error(f"Download of {repo} failed: {type(e).__name__}: {e}")
         finally:
@@ -465,53 +447,38 @@ def build():
     with gr.Blocks(title="Hugging Face models", delete_cache=(3600, 3600)) as demo:
         gr.Markdown("# Hugging Face models")
 
-        # Model picker: each control is a column with a one-line label above it, the
-        # label kept apart from the dropdown. Labels never wrap, so every control starts
-        # at the same height, and a label stays above its control when the row wraps.
         gr.Markdown("### Model")
-
-        def cell(label, scale, width):
-            col = gr.Column(scale=scale, min_width=width, elem_classes="cell")
-            with col:
-                gr.Markdown(f"**{label}**" if label else "&nbsp;", elem_classes="cell-label")
-            return col
-
-        with gr.Row(equal_height=False, elem_classes="picker"):
-            with cell("Task", 3, 220):
-                # Filters the cached-model suggestions; set and greyed out once a model is
-                # chosen, from the tasks that model fits.
-                task = gr.Dropdown(manifest.tasks(), value=None, show_label=False, container=False)
-            with cell("Repo id", 4, 280):
-                # Suggestions are the cached models that fit the task; any other id is
-                # looked up on the Hub when committed (Enter or leaving the box).
-                # The first entry, "none", clears the model: the dropdown restores its last
-                # value when emptied by hand. Clearing unlocks Task and hides the sections below.
-                repo = gr.Dropdown(repo_choices(), value=None, allow_custom_value=True,
-                                   show_label=False, container=False)
-            with cell("Revision", 2, 120):
-                revision = gr.Textbox(placeholder="default", show_label=False, container=False)
-            with cell("Device", 1, 100):
-                device = gr.Dropdown(["auto", "cuda", "cpu"], value="auto", show_label=False,
-                                     container=False)
-            with cell("dtype", 2, 130):
-                dtype = gr.Dropdown(["default", "float16", "bfloat16", "float32"], value="default",
-                                    show_label=False, container=False)
+        with gr.Row():
+            # Task filters the cached-model suggestions; set and greyed out once a model is
+            # chosen, from the tasks that model fits.
+            task = gr.Dropdown(manifest.tasks(), value=None, label="Task", scale=3, min_width=220)
+            # Suggestions are the cached models that fit the task; any other id is looked up
+            # on the Hub when committed (Enter or leaving the box). The first entry, "none",
+            # clears the model: the dropdown restores its last value when emptied by hand.
+            # Clearing unlocks Task and hides the sections below.
+            repo = gr.Dropdown(repo_choices(), value=None, allow_custom_value=True, label="Repo id",
+                               scale=4, min_width=280)
+            revision = gr.Textbox(placeholder="default", label="Revision", scale=2, min_width=120)
+            device = gr.Dropdown(["auto", "cuda", "cpu"], value="auto", label="Device", scale=1,
+                                 min_width=100)
+            dtype = gr.Dropdown(["default", "float16", "bfloat16", "float32"], value="default",
+                                label="dtype", scale=2, min_width=130)
         # API only (for scripts): free the GPU without loading something else, and list
         # the libraries imported so far (the smoke test checks the lazy import).
         unload_btn = gr.Button("Unload", visible=False)
         libs_btn = gr.Button("Libraries", visible=False)
         libs_out = gr.JSON(visible=False)
-        repo_note = gr.Markdown(HINT, elem_classes="hint")
+        repo_note = gr.Markdown(HINT)
         download_btn = gr.Button("Download to cache", visible=False, size="sm")
         # Takes the button's place during a download: the only component that shows the
         # download's progress bar, so the picker and the status line stay as they are.
-        download_progress = gr.Markdown(visible=False, elem_classes="dl-progress")
+        download_progress = gr.Markdown(visible=False, min_height=60)
         status = gr.Markdown(STATE["status"])
 
         # Input and Results appear only once a model is decided: a cached repo with a task.
         with gr.Column(visible=False) as work:
             # Input: the boxes the task uses, its options, and Run.
-            with gr.Column(elem_classes="section"):
+            with gr.Group():
                 gr.Markdown("### Input")
                 with gr.Row(equal_height=False):
                     text = gr.Textbox(label="Text", lines=4, min_width=240)
@@ -547,9 +514,8 @@ def build():
                     if main:
                         with gr.Accordion("Options", open=True):
                             gr.Markdown("Prefilled with the defaults. Only changed values (and the "
-                                        "app's presets) are sent; an empty box is unset.",
-                                        elem_classes="hint")
-                            with gr.Row(equal_height=False, elem_classes="opts"):
+                                        "app's presets) are sent; an empty box is unset.",)
+                            with gr.Row(equal_height=False):
                                 groups.append((None, main, [option_field(f) for f in main]))
                     for f in (f for f in every if fields.is_dict_option(f)):
                         groups.append(dict_option_block(backend, f, repo_id, rev))
@@ -570,7 +536,7 @@ def build():
 
             # Results: shown once Run is clicked, hidden again when the task or model changes.
             # The components that suit the task (see outputs.BY_TASK), then the raw result.
-            with gr.Column(visible=False, elem_classes="section") as results:
+            with gr.Group(visible=False) as results:
                 gr.Markdown("### Results")
                 out_text = gr.Textbox(label="Text", lines=6, max_lines=30, interactive=False)
                 out_label = gr.Label(label="Scores", num_top_classes=10)
@@ -631,5 +597,4 @@ if __name__ == "__main__":
         auth=(user, password) if user and password else None,
         max_file_size=os.environ.get("MAX_FILE_SIZE", "4gb"),
         show_error=True,
-        css=CSS,
     )
