@@ -134,6 +134,15 @@ revision and task, and returns the task to use and a note. `/task_info` takes ta
 repo id and revision, and returns the presets and the option fields. `/unload` frees
 the GPU; `/libraries` lists the libraries imported so far.
 
+## Publish a release
+
+The [image workflow](.github/workflows/image.yml) builds and tests on pull requests,
+main pushes, and manual runs: it downloads the small public test models and runs
+`tests/smoke.sh` on CPU. Pushing a `vX.Y.Z` tag also publishes the tested image to
+`ghcr.io/b11015006/truenas-transformers` under that tag, the full Git SHA and
+`latest`. Compose deploys `latest`. The workflow uses GitHub's built-in token with
+package write access. No NAS or Hugging Face credentials are needed in GitHub.
+
 ## Deploy on TrueNAS
 
 Not deployed yet. Like TrueNAS-ComfyUI, the app runs as a custom app from the
