@@ -97,7 +97,7 @@ def remote(repo, revision=None, timeout=10):
     if revision:
         path += "/revision/" + urllib.parse.quote(revision, safe="")
     fields = ["pipeline_tag", "config", "transformersInfo", "safetensors", "gated", "library_name",
-              "tags"]
+              "tags", "siblings"]
     url = f"{HUB}/api/models/{path}?" + "&".join(f"expand[]={f}" for f in fields)
     headers = {"User-Agent": "truenas-transformers"}
     token = get_token()  # $HF_HOME/token or HF_TOKEN, if present: private repos' metadata
@@ -126,9 +126,21 @@ def size_note(meta):
             f"about {total * 2 / 1e9:.1f} GB in float16")
 
 
+# The file at the repo root that each library's from_pretrained / pipeline() loads from.
+ROOT_FILE = {"diffusers": "model_index.json", "transformers": "config.json"}
+
+
 def unsupported(meta):
-    """Why the app can't run a repo, from Hub metadata; "" if it can."""
-    if remote_info(meta)["library"]:
+    """Why the app can't run a repo, from Hub metadata; "" if it can. The app runs complete
+    repos only: a diffusers pipeline needs model_index.json at the root (not a component
+    folder, a modular pipeline or a single-file checkpoint), a transformers model config.json."""
+    library = remote_info(meta)["library"]
+    if library:
+        files = {s.get("rfilename") for s in meta.get("siblings") or []}
+        need = ROOT_FILE[library]
+        if files and need not in files:
+            return (f"Not a complete {library} repo (no `{need}` at its root; component "
+                    "folders, modular pipelines and single-file checkpoints aren't supported)")
         return ""
     lib = meta.get("library_name")
     tags = [t for t in meta.get("tags") or [] if not t.startswith(("arxiv:", "license:", "region:"))]
