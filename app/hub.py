@@ -37,6 +37,16 @@ def resolve_revision(repo, revision=None):
     return max(names, key=lambda d: os.path.getmtime(os.path.join(snaps, d))) if names else None
 
 
+def is_downloaded(repo):
+    """True if the cache holds any snapshot of the repo, usable by this app or not."""
+    snaps = os.path.join(constants.HF_HUB_CACHE, "models--" + repo.strip().replace("/", "--"),
+                         "snapshots")
+    try:
+        return any(os.scandir(snaps))
+    except OSError:
+        return False
+
+
 def _cached_json(repo, filename, revision=None):
     path = try_to_load_from_cache(repo, filename, revision=resolve_revision(repo, revision))
     if not isinstance(path, str):

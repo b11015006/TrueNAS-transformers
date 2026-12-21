@@ -307,8 +307,17 @@ PICKLED = ["*.bin", "*.pt", "*.pth", "*.ckpt"]
 
 
 def can_download(repo, revision=None):
-    """Show Download for a repo id that isn't cached."""
-    return gr.update(visible=bool(clean_repo(repo)) and local_info(repo, revision) is None)
+    """Show Download only for a repo that isn't in the cache yet and that this app can run:
+    not for one already downloaded (even if it isn't a transformers or diffusers model), nor
+    for one the Hub says isn't a transformers or diffusers model."""
+    repo = clean_repo(repo)
+    if not repo or local_info(repo, revision) is not None or hub.is_downloaded(repo):
+        return gr.update(visible=False)
+    try:
+        meta = hub.remote(repo, (revision or "").strip() or None)
+    except RuntimeError:
+        return gr.update(visible=False)  # not on the Hub, private, or lookups off
+    return gr.update(visible=not hub.unsupported(meta))
 
 
 def _files_bar(progress, repo):
