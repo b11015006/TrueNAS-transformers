@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from huggingface_hub import constants, try_to_load_from_cache
+from huggingface_hub import constants, get_token, try_to_load_from_cache
 
 # Base URL for metadata lookups; "off" disables them. Uses plain HTTP so the
 # HF_HUB_OFFLINE setting, which keeps model loading offline, stays in force.
@@ -89,7 +89,11 @@ def remote(repo, revision=None, timeout=10):
     fields = ["pipeline_tag", "config", "transformersInfo", "safetensors", "gated", "library_name",
               "tags"]
     url = f"{HUB}/api/models/{path}?" + "&".join(f"expand[]={f}" for f in fields)
-    req = urllib.request.Request(url, headers={"User-Agent": "truenas-transformers"})
+    headers = {"User-Agent": "truenas-transformers"}
+    token = get_token()  # $HF_HOME/token or HF_TOKEN, if present: private repos' metadata
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)

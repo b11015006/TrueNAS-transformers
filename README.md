@@ -39,7 +39,12 @@ API for scripts.
   architectures, matched against each task's model classes. For an id that isn't
   cached, the app asks the Hub's metadata API (one small JSON request, no weights)
   for the task tag, architectures, parameter count and gated flag, and shows the
-  float16 size. Set `HUB_METADATA_URL=off` to disable it.
+  float16 size, using the HF token if one is in `HF_HOME` (needed for private repos;
+  gated repos' metadata is public). Set `HUB_METADATA_URL=off` to disable it. To look
+  up an id that a cached model's name starts with (Enter would pick that suggestion),
+  type it in quotes: `"org/name"` or `'org/name'`.
+- **Caches without `refs/`.** A cache copied without its `refs/` folders has no
+  `refs/main`; the app then reads and loads the newest snapshot.
 - **Dict options get their own block.** `generate_kwargs` lists the chosen model's
   `generate()` arguments and `GenerationConfig`'s fields, prefilled from the model's
   cached `generation_config.json`; presets and short model settings first, the rest
@@ -162,10 +167,11 @@ docker compose config --no-normalize
 Use the `services` section of the output. After a verified migration, set
 `JUPITER=/mnt/pool0/Jupiter`, render again and update the app.
 
-1. Use the Hub cache in the `$JUPITER/huggingface` dataset. Its root is private
-   (root, 0700) and holds the HF token, so bind only `$JUPITER/huggingface/hub`,
-   read-only. Make `hub/` and the snapshots and blobs of the models you run readable
-   by UID 568. Download models separately (see TrueNAS-ComfyUI's README for the
+1. Bind the `$JUPITER/huggingface` dataset (HF_HOME: hub cache and HF token) read-only
+   at `/hf`. The app is reachable only behind the portal's login. Its root is
+   root-owned 0700 and the token 0600, so give UID 568 read access with non-recursive
+   ACL entries (`USER 568 r-x` on the root, `USER 568 r--` on `token`). Make `hub/` and
+   the snapshots and blobs of the models you run readable by UID 568. Download models separately (see TrueNAS-ComfyUI's README for the
    `uv` container).
 2. Confirm NVIDIA support is enabled and the 2080 Ti appears under Apps. Compose
    requests one NVIDIA device. ComfyUI shares the GPU and nothing coordinates VRAM

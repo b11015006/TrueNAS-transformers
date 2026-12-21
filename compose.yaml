@@ -19,10 +19,12 @@ services:
       # Hub metadata lookups for repo ids that are not cached (no weights); "off" disables.
       HUB_METADATA_URL: https://huggingface.co
     volumes:
-      # The Hub cache only: never the dataset root, which holds the HF token.
+      # The whole HF_HOME (hub cache and token), read-only. The token is used for Hub
+      # metadata lookups (private repos); the portal's login is the gate. uid 568 needs
+      # read access to the dataset root and the token (non-recursive ACL entries).
       - type: bind
-        source: ${JUPITER:-/mnt/pool1/Jupiter}/huggingface/hub
-        target: /hf/hub
+        source: ${JUPITER:-/mnt/pool1/Jupiter}/huggingface
+        target: /hf
         read_only: true
         bind:
           create_host_path: false

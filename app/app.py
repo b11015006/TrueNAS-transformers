@@ -50,14 +50,38 @@ CSS = """
 
 
 HINT = ("Pick a task to filter the cached models, or type any Hub repo id and press Enter "
-        "to look it up. Choosing a model sets the task. Run loads the model and keeps it for "
+        "to look it up; put it in quotes (\"org/name\") to look up exactly that id when a cached "
+        "model's name starts the same. Choosing a model sets the task. Run loads the model and keeps it for "
         "later runs. dtype `default` is float16 on CUDA, float32 on CPU.")
 NONE = ("— none —", "")
 
 
+QUOTES = ("'", '"')
+
+
+def quoted(repo):
+    """True for a repo id typed in quotes: "org/name" or 'org/name'."""
+    repo = (repo or "").strip()
+    return len(repo) >= 2 and repo[0] in QUOTES and repo[-1] == repo[0]
+
+
+def clean_repo(repo):
+    """The repo id without surrounding spaces or quotes. Quotes make the Repo id box keep
+    exactly what was typed: on Enter, Gradio's dropdown picks the first suggestion that
+    contains the typed text (org/name picks a cached org/name-suffix), and no
+    suggestion contains a quote."""
+    repo = (repo or "").strip()
+    return repo[1:-1].strip() if quoted(repo) else repo
+
+
+def unquote_repo(repo):
+    """Show a quoted repo id without its quotes once it is committed."""
+    return gr.update(value=clean_repo(repo)) if quoted(repo) else gr.update()
+
+
 def local_info(repo, revision=None):
     """hub.cached_info() for a non-empty repo id, else None."""
-    repo = (repo or "").strip()
+    repo = clean_repo(repo)
     return hub.cached_info(repo, (revision or "").strip() or None) if repo else None
 
 
@@ -81,7 +105,7 @@ def form_repo(library, repo, revision=None):
     (the task's own form). A repo that isn't cached, or belongs to the other library,
     has no pipeline class or config to read options from."""
     info = local_info(repo, revision)
-    return (repo or "").strip() or None if info and info["library"] == library else None
+    return clean_repo(repo) or None if info and info["library"] == library else None
 
 
 def option_specs(backend, task, repo, revision):
@@ -244,7 +268,7 @@ def repo_info(repo, revision, task=None):
     The chosen task is kept if the model fits it; otherwise it is replaced by the best
     match, with a note. Cached repos are read from model_index.json or config.json;
     others from the Hub API."""
-    repo = (repo or "").strip()
+    repo = clean_repo(repo)
     if not repo:
         return gr.update(interactive=True), HINT
     info = local_info(repo, revision)
@@ -302,7 +326,7 @@ def unload():
 
 def _model_key(task, repo, revision, device, dtype):
     """Normalize the picker into (library, task, repo, revision, device, dtype)."""
-    repo = (repo or "").strip()
+    repo = clean_repo(repo)
     if not repo:
         raise gr.Error("Enter a repo id")
     if task and task not in manifest.tasks():
@@ -506,6 +530,8 @@ def build():
         for event in (task.change, repo.change):
             event(model_decided, [repo, revision, task], work, api_name=False)
         repo.change(repo_info, [repo, revision, task], [task, repo_note], api_name="repo_info")
+        # A quoted id ("org/name") is shown without its quotes once committed.
+        repo.change(unquote_repo, repo, repo, api_name=False, queue=False)
         revision.submit(repo_info, [repo, revision, task], [task, repo_note], api_name=False)
         # Refresh the cached-model suggestions on each page load.
         demo.load(lambda: gr.update(choices=repo_choices()), None, repo, api_name=False)
