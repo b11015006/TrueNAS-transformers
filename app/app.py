@@ -1,0 +1,509 @@
+"""Gradio app: pick a task and a cached Hub model, then run it with transformers or diffusers.
+
+The picker needs only huggingface_hub and manifest.json (written at image build); a
+library is imported the first time a model needs it (see backends/). One model is
+loaded at a time, and loading and running share one queue, so jobs never overlap on
+the GPU. The app is offline: models must already be in the HF cache.
+"""
+
+import gc
+import json
+import os
+import threading
+
+import gradio as gr
+import torch
+
+import backends
+import fields
+import hub
+import manifest
+import media
+import outputs
+
+LOCK = threading.Lock()
+STATE = {"pipe": None, "key": None, "status": "No model loaded."}
+TRUSTED = {r.strip() for r in os.environ.get("TRUST_REMOTE_CODE_REPOS", "").split(",") if r.strip()}
+BOXES = ["text", "image", "image2", "audio", "video"]
+# Input box labels; diffusers calls the text a prompt and the second image a mask.
+DEFAULT_LABELS = {"text": "Text", "image": "Image", "image2": "Second image"}
+BOX_LABELS = {"diffusers": {"text": "Prompt", "image2": "Mask (white = repaint)"}}
+# Model picker: one-line labels, and long values cut with an ellipsis instead of
+# widening their column.
+CSS = """
+.picker { align-items: flex-start; }
+.picker .cell { gap: 6px !important; min-width: 0; }
+.cell-label, .cell-label * { margin: 0 !important; padding: 0 !important; line-height: 1.5;
+                             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.picker input { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.picker button { min-height: 42px; white-space: nowrap; }
+.hint { opacity: 0.7; font-size: var(--text-sm); }
+.section { border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg);
+           padding: var(--spacing-xl) !important; }
+.opts { align-items: flex-start; }
+.opt { gap: 6px !important; min-width: 0; }
+.opt-desc, .opt-desc * { font-size: var(--text-sm) !important; opacity: 0.7; margin: 0 !important;
+                         line-height: 1.4; }
+.opt-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+            overflow: hidden; }
+"""
+
+
+HINT = ("Pick a task to filter the cached models, or type any Hub repo id and press Enter "
+        "to look it up. Choosing a model sets the task. Run loads the model and keeps it for "
+        "later runs. dtype `default` is float16 on CUDA, float32 on CPU.")
+NONE = ("— none —", "")
+
+
+def local_info(repo, revision=None):
+    """hub.cached_info() for a non-empty repo id, else None."""
+    repo = (repo or "").strip()
+    return hub.cached_info(repo, (revision or "").strip() or None) if repo else None
+
+
+def local_tasks(repo, revision=None):
+    """Tasks a cached repo fits, best first; None if it isn't cached."""
+    info = local_info(repo, revision)
+    return None if info is None else manifest.candidates(info)
+
+
+def library_of(task, repo, revision=None):
+    """The library for a task and repo: the repo's own, else the first that has the task."""
+    info = local_info(repo, revision)
+    if info and info["library"] in manifest.LIBRARIES:
+        return info["library"]
+    libs = manifest.libraries_for(task) if task else []
+    return libs[0] if libs else None
+
+
+def cached_repos(task=None):
+    """Cached model repos; with a task, only those that fit it."""
+    try:
+        from huggingface_hub import scan_cache_dir
+        repos = sorted(r.repo_id for r in scan_cache_dir().repos if r.repo_type == "model")
+    except Exception:
+        return []
+    if task:
+        repos = [r for r in repos if task in (local_tasks(r) or [])]
+    return repos
+
+
+def repo_choices(task=None):
+    """Repo id suggestions: a "none" entry to clear the model, then the cached models."""
+    return [NONE, *[(r, r) for r in cached_repos(task)]]
+
+
+def repo_suggestions(task, repo):
+    """While no model is chosen, the task filters the cached-model suggestions."""
+    if (repo or "").strip():
+        return gr.update()
+    return gr.update(choices=repo_choices(task))
+
+
+def task_view(task, repo=None, revision=None):
+    """Starting options (the presets), the option fields, and which input boxes and result
+    components show, for a task (and the model, which decides the library)."""
+    library = library_of(task, repo, revision)
+    shown = manifest.output_kinds(library, task) if library else set()
+    out = [gr.update(visible=k in shown, value=None) for k in outputs.KINDS]
+    if not library:
+        return ["{}", [], *[gr.update(visible=box != "image2") for box in BOXES], *out]
+    backend = backends.get(library)
+    repo, revision = (repo or "").strip() or None, (revision or "").strip() or None
+    used = manifest.boxes(library, task)
+    if repo and hasattr(backend, "input_boxes") and local_info(repo, revision):
+        used = backend.input_boxes(task, repo, revision)  # the model's own pipeline class
+    labels = BOX_LABELS.get(library, {})
+    return [json.dumps(backend.presets(task), ensure_ascii=False),
+            backend.option_specs(task, repo, revision),
+            *[gr.update(visible=box in used, label=labels.get(box, DEFAULT_LABELS.get(box)))
+              if box in DEFAULT_LABELS else gr.update(visible=box in used) for box in BOXES], *out]
+
+
+def option_field(f):
+    """One option as a column: its name on one line, the input, then the description.
+    Names never wrap and descriptions sit below the inputs (cut after three lines), so
+    the inputs in a row stay level however long a description is."""
+    kind, value = f["kind"], f["value"]
+    wide = kind == "json" and isinstance(value, (dict, list)) and len(fields.display(f)) > 40
+    with gr.Column(scale=2 if wide else 1, min_width=340 if wide else 240, elem_classes="cell opt"):
+        gr.Markdown(f"**{f['name']}**", elem_classes="cell-label")
+        # interactive is explicit: Gradio infers it from event inputs, and inside gr.render
+        # it decides before the fields' change listeners exist, leaving them read-only.
+        kw = {"show_label": False, "container": False, "interactive": True}
+        if kind == "bool" and isinstance(value, bool):
+            comp = gr.Checkbox(value=value, label="on", **{**kw, "show_label": True})
+        elif kind == "bool":
+            comp = gr.Dropdown(["", "true", "false"], value="", **kw)
+        elif kind == "choice":
+            comp = gr.Dropdown(["", *f["choices"]], value=value if value in f["choices"] else "", **kw)
+        elif kind == "json":
+            text = fields.display(f)
+            lines = min(12, text.count("\n") + 1) if text else 1
+            comp = gr.Textbox(text, lines=lines, max_lines=20, placeholder="JSON or text", **kw)
+        else:
+            placeholder = {"int": "integer", "float": "number"}.get(kind, "")
+            comp = gr.Textbox(fields.display(f), placeholder=placeholder, **kw)
+        if f["help"]:
+            gr.Markdown(f["help"], elem_classes="opt-desc")
+    return comp
+
+
+def dict_option_block(backend, f, repo, revision):
+    """A dict option (generate_kwargs...) as its own block: one field per known key, the
+    usual ones first and the rest under "More"; a key/value table when no keys are known."""
+    specs = backend.dict_schema(f["name"], repo, revision, f["value"]) if repo else None
+    with gr.Accordion(f["name"], open=False):  # only "Options" starts open
+        if f["help"]:
+            gr.Markdown(f["help"], elem_classes="hint")
+        if specs:
+            shown = [s for s in specs if s.get("shown")]
+            rest = [s for s in specs if not s.get("shown")]
+            comps = []
+            if shown:
+                with gr.Row(equal_height=False, elem_classes="opts"):
+                    comps += [option_field(s) for s in shown]
+            if rest:
+                with gr.Accordion(f"More ({len(rest)})", open=False):
+                    with gr.Row(equal_height=False, elem_classes="opts"):
+                        comps += [option_field(s) for s in rest]
+            return f["name"], shown + rest, comps
+        value = f["value"] if isinstance(f["value"], dict) else {}
+        rows = [[k, fields.display({"kind": "json", "value": v})] for k, v in value.items()]
+        table = gr.Dataframe(rows or [["", ""]], headers=["key", "value (JSON or text)"],
+                             datatype=["str", "str"], column_count=2, row_count=max(1, len(rows)),
+                             type="array", interactive=True, show_label=False)
+        return f["name"], f, [table]
+
+
+def collect_groups(groups, values):
+    """The options JSON from every block's values (see option_form)."""
+    opts, i = {}, 0
+    for name, specs, comps in groups:
+        vals, i = values[i:i + len(comps)], i + len(comps)
+        if isinstance(specs, list):
+            got = fields.collect_specs(specs, vals)
+            if name is None:
+                opts.update(got)
+            elif got:
+                opts[name] = got
+            continue
+        got = {}  # key/value table
+        for row in vals[0] or []:
+            key = str(row[0] if row else "").strip()
+            if key:
+                parsed = fields.parse_value({"kind": "json", "name": f"{name}.{key}"},
+                                            row[1] if len(row) > 1 else "")
+                if parsed is not None:
+                    got[key] = parsed
+        if got or specs["preset"]:
+            opts[name] = got
+    return opts
+
+
+def model_decided(repo, revision, task):
+    """Show the input, run and results sections only for a cached repo with a task."""
+    info = local_info(repo, revision)
+    ready = bool(task and info and info["library"] in manifest.LIBRARIES)
+    return gr.update(visible=ready)
+
+
+def _describe(info):
+    if info["library"] == "diffusers":
+        return info.get("class_name") or "diffusers pipeline"
+    return ", ".join(info.get("architectures") or []) or info.get("model_type") or ""
+
+
+def repo_info(repo, revision, task=None):
+    """On a committed repo id: set (and lock) the task from the model, and describe it.
+    The chosen task is kept if the model fits it; otherwise it is replaced by the best
+    match, with a note. Cached repos are read from model_index.json or config.json;
+    others from the Hub API."""
+    repo = (repo or "").strip()
+    if not repo:
+        return gr.update(interactive=True), HINT
+    info = local_info(repo, revision)
+    if info is not None:
+        found = manifest.candidates(info)
+        what = _describe(info)
+        note = f"Cached, {info['library']}. `{what}`" + (
+            f" fits: {', '.join(found)}." if found else ". No task matches; pick one.")
+    else:
+        try:
+            meta = hub.remote(repo, (revision or "").strip() or None)
+        except RuntimeError as e:
+            return gr.update(interactive=True), f"Not cached. {e}."
+        tag = meta.get("pipeline_tag")
+        reason = hub.unsupported(meta)
+        if reason:
+            note = (f"{reason}, Hub task `{tag or 'none'}`. This app runs transformers and "
+                    "diffusers models only, so it can't load this repo.")
+            return gr.update(interactive=True), note
+        info = hub.remote_info(meta)
+        found = manifest.candidates(info, tag)
+        what = _describe(info)
+        parts = [f"**Not cached** (Hub metadata), {info['library']}"
+                 + (f". `{what}`" if what else "") + f", Hub task `{tag or 'none'}`"]
+        if info.get("auto_map") and not found:
+            parts.append("uses its own code: add it to TRUST_REMOTE_CODE_REPOS to run it")
+        if found:
+            parts.append(f"fits: {', '.join(found)}")
+        if hub.size_note(meta):
+            parts.append(hub.size_note(meta))
+        if meta.get("gated"):
+            parts.append("gated: downloading needs an accepted license and a token")
+        note = ". ".join(parts) + ". Download it into the cache to run it."
+    if not found:
+        return gr.update(interactive=True), note
+    if task in found:
+        return gr.update(value=task, interactive=False), note
+    if task:
+        note = f"Task changed from `{task}` to `{found[0]}`: this model doesn't fit `{task}`. " + note
+    return gr.update(value=found[0], interactive=False), note
+
+
+def _unload():
+    STATE.update(pipe=None, key=None, status="No model loaded.")
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def unload():
+    with LOCK:
+        _unload()
+    return STATE["status"]
+
+
+def _model_key(task, repo, revision, device, dtype):
+    """Normalize the picker into (library, task, repo, revision, device, dtype)."""
+    repo = (repo or "").strip()
+    if not repo:
+        raise gr.Error("Enter a repo id")
+    if task and task not in manifest.tasks():
+        raise gr.Error(f"Unknown task {task!r}")
+    info = local_info(repo, revision)
+    if info is None:
+        raise gr.Error(f"{repo} has no model_index.json or config.json in the local cache: it "
+                       "isn't downloaded, or it isn't a transformers or diffusers model. The app "
+                       "doesn't download weights.")
+    found = manifest.candidates(info)
+    if found and task not in found:
+        task = found[0]  # no task, or one the model doesn't fit: use the best match
+    if not task:
+        raise gr.Error(f"Pick a task: no task matches {repo}'s config")
+    if task not in manifest.tasks(info["library"]):
+        raise gr.Error(f"{repo} is a {info['library']} model, which has no {task!r} task")
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    if dtype == "default":
+        dtype = "float16" if device.startswith("cuda") else "float32"
+    if device == "cpu" and dtype == "float16":
+        dtype = "float32"  # fp16 on CPU is slow or unsupported
+    return info["library"], task, repo, (revision or "").strip() or None, device, dtype
+
+
+def _ensure_loaded(key):
+    """Return the pipeline for key, loading it (and unloading any other) if needed. Hold LOCK."""
+    if STATE["key"] == key:
+        return STATE["pipe"]
+    library, task, repo, revision, device, dtype = key
+    _unload()
+    try:
+        pipe = backends.get(library).load(task, repo, revision, device, dtype, repo in TRUSTED)
+    except Exception as e:
+        _unload()
+        raise gr.Error(f"Loading {repo} as {task} failed: {type(e).__name__}: {e}")
+    vram = f", {torch.cuda.memory_allocated() / 2**30:.2f} GiB VRAM" if device.startswith("cuda") else ""
+    STATE.update(pipe=pipe, key=key,
+                 status=f"Loaded `{repo}` ({library}) as **{task}** on {device} ({dtype}{vram}).")
+    return pipe
+
+
+def run(task, repo, revision, device, dtype, text, image, image2, audio, video, start, end,
+        options_json):
+    """Load the picked model if it isn't the loaded one, then run it on the inputs."""
+    key = _model_key(task, repo, revision, device, dtype)
+    library, task = key[0], key[1]
+    try:
+        opts = {k: v for k, v in json.loads(options_json or "{}").items() if v is not None}
+    except (json.JSONDecodeError, AttributeError) as e:
+        raise gr.Error(f"Options must be a JSON object: {e}")
+    inputs = {"text": text, "image": image, "image2": image2, "audio": audio, "video": video,
+              "start": float(start or 0), "end": float(end) if end else None}
+    with LOCK:
+        pipe = _ensure_loaded(key)
+        try:
+            out = backends.get(library).run(pipe, task, inputs, opts)
+        except Exception as e:
+            raise gr.Error(f"{type(e).__name__}: {e}")
+        status = STATE["status"]
+
+    images = list(out.get("images") or [])
+    raw = media.to_jsonable(out["raw"], images if not out.get("images") else [])
+    kinds = manifest.output_kinds(library, task)
+    # Images the task's own components don't show (e.g. a depth map) go to the gallery.
+    show_gallery = "images" in kinds or (bool(images) and "annotated" not in kinds)
+    return (status, gr.update(value=task), raw,
+            gr.update(value=images or None, visible=show_gallery), out.get("audio"),
+            out.get("srt"), out.get("text"), out.get("label"), out.get("highlight"),
+            out.get("annotated"))
+
+
+def build():
+    with gr.Blocks(title="Hugging Face models", delete_cache=(3600, 3600)) as demo:
+        gr.Markdown("# Hugging Face models")
+
+        # Model picker: each control is a column with a one-line label above it, the
+        # label kept apart from the dropdown. Labels never wrap, so every control starts
+        # at the same height, and a label stays above its control when the row wraps.
+        gr.Markdown("### Model")
+
+        def cell(label, scale, width):
+            col = gr.Column(scale=scale, min_width=width, elem_classes="cell")
+            with col:
+                gr.Markdown(f"**{label}**" if label else "&nbsp;", elem_classes="cell-label")
+            return col
+
+        with gr.Row(equal_height=False, elem_classes="picker"):
+            with cell("Task", 3, 220):
+                # Filters the cached-model suggestions; set and greyed out once a model is
+                # chosen, from the tasks that model fits.
+                task = gr.Dropdown(manifest.tasks(), value=None, show_label=False, container=False)
+            with cell("Repo id", 4, 280):
+                # Suggestions are the cached models that fit the task; any other id is
+                # looked up on the Hub when committed (Enter or leaving the box).
+                # The first entry, "none", clears the model: the dropdown restores its last
+                # value when emptied by hand. Clearing unlocks Task and hides the sections below.
+                repo = gr.Dropdown(repo_choices(), value=None, allow_custom_value=True,
+                                   show_label=False, container=False)
+            with cell("Revision", 2, 120):
+                revision = gr.Textbox(placeholder="default", show_label=False, container=False)
+            with cell("Device", 1, 100):
+                device = gr.Dropdown(["auto", "cuda", "cpu"], value="auto", show_label=False,
+                                     container=False)
+            with cell("dtype", 2, 130):
+                dtype = gr.Dropdown(["default", "float16", "bfloat16", "float32"], value="default",
+                                    show_label=False, container=False)
+        # API only (for scripts): free the GPU without loading something else, and list
+        # the libraries imported so far (the smoke test checks the lazy import).
+        unload_btn = gr.Button("Unload", visible=False)
+        libs_btn = gr.Button("Libraries", visible=False)
+        libs_out = gr.JSON(visible=False)
+        repo_note = gr.Markdown(HINT, elem_classes="hint")
+        status = gr.Markdown(STATE["status"])
+
+        # Input and Results appear only once a model is decided: a cached repo with a task.
+        with gr.Column(visible=False) as work:
+            # Input: the boxes the task uses, its options, and Run.
+            with gr.Column(elem_classes="section"):
+                gr.Markdown("### Input")
+                with gr.Row(equal_height=False):
+                    text = gr.Textbox(label="Text", lines=4, min_width=240)
+                    image = gr.Image(type="pil", label="Image", min_width=240, height=260)
+                    image2 = gr.Image(type="pil", label="Second image", visible=False, min_width=240, height=260)
+                    with gr.Column(min_width=280) as audio_col:
+                        audio = gr.File(type="filepath", label="Audio or video file (audio track is used)")
+                        with gr.Row():
+                            start = gr.Number(value=0, label="Start (s)", min_width=100)
+                            end = gr.Number(value=0, label="End (s, 0 = to the end)", min_width=100)
+                    video = gr.File(type="filepath", label="Video file", min_width=240)
+                # Options: one field per option of the task, prefilled with its default.
+                # The fields write into `options`, a hidden JSON of what Run sends (presets and
+                # changed values); `specs` lists the fields. Both are part of the API.
+                options = gr.Textbox("{}", visible=False)
+                specs = gr.JSON(visible=False)
+
+                # The form depends on the model as well (its generation defaults), so it is
+                # rebuilt when the task or repo changes, or a revision is submitted.
+                @gr.render(inputs=[task, repo, revision],
+                           triggers=[task.change, repo.change, revision.submit])
+                def option_form(task_name, repo_id, rev):
+                    library = library_of(task_name, repo_id, rev) if task_name else None
+                    if library is None or task_name not in manifest.tasks(library):
+                        return
+                    backend = backends.get(library)
+                    repo_id, rev = (repo_id or "").strip() or None, (rev or "").strip() or None
+                    every = backend.option_specs(task_name, repo_id, rev)
+                    main = [f for f in every if not fields.is_dict_option(f)]
+                    # groups: (option name or None for the top-level options, specs, components)
+                    groups = []
+                    if main:
+                        with gr.Accordion("Options", open=True):
+                            gr.Markdown("Prefilled with the defaults. Only changed values (and the "
+                                        "app's presets) are sent; an empty box is unset.",
+                                        elem_classes="hint")
+                            with gr.Row(equal_height=False, elem_classes="opts"):
+                                groups.append((None, main, [option_field(f) for f in main]))
+                    for f in (f for f in every if fields.is_dict_option(f)):
+                        groups.append(dict_option_block(backend, f, repo_id, rev))
+
+                    comps = [c for _, _, cs in groups for c in cs]
+
+                    def sync(*values):
+                        try:
+                            return json.dumps(collect_groups(groups, values), ensure_ascii=False)
+                        except ValueError as e:
+                            gr.Warning(str(e))
+                            return gr.update()
+
+                    for comp in comps:
+                        comp.change(sync, comps, options, api_name=False)
+
+                run_btn = gr.Button("Run", variant="primary", size="lg")
+
+            # Results: shown once Run is clicked, hidden again when the task or model changes.
+            # The components that suit the task (see outputs.BY_TASK), then the raw result.
+            with gr.Column(visible=False, elem_classes="section") as results:
+                gr.Markdown("### Results")
+                out_text = gr.Textbox(label="Text", lines=6, max_lines=30, interactive=False)
+                out_label = gr.Label(label="Scores", num_top_classes=10)
+                out_highlight = gr.HighlightedText(label="Entities", combine_adjacent=False)
+                out_annotated = gr.AnnotatedImage(label="Boxes and masks", height=420)
+                out_images = gr.Gallery(label="Images in the result", height=360)
+                out_audio = gr.Audio(label="Audio", type="filepath")
+                out_srt = gr.File(label="SRT")
+                with gr.Accordion("Raw result", open=False):
+                    out_json = gr.JSON(show_label=False)
+
+        out_by_kind = {"text": out_text, "label": out_label, "highlight": out_highlight,
+                       "annotated": out_annotated, "images": out_images, "audio": out_audio,
+                       "srt": out_srt}
+        view = [options, specs, text, image, image2, audio_col, video,
+                *[out_by_kind[k] for k in outputs.KINDS]]
+        # The view depends on the model too (its library), so a committed repo refreshes it.
+        task.change(task_view, [task, repo, revision], view, api_name="task_info")
+        repo.change(task_view, [task, repo, revision], view, api_name=False)
+        task.change(repo_suggestions, [task, repo], repo, api_name=False)
+        # repo_info may set the task, whose change event then re-checks; this also covers
+        # a cached repo with no matching task, where the user picks one by hand.
+        for event in (task.change, repo.change):
+            event(model_decided, [repo, revision, task], work, api_name=False)
+        repo.change(repo_info, [repo, revision, task], [task, repo_note], api_name="repo_info")
+        revision.submit(repo_info, [repo, revision, task], [task, repo_note], api_name=False)
+        # Refresh the cached-model suggestions on each page load.
+        demo.load(lambda: gr.update(choices=repo_choices()), None, repo, api_name=False)
+        unload_btn.click(unload, None, status, api_name="unload",
+                         concurrency_id="model", concurrency_limit=1)
+        libs_btn.click(backends.imported_libraries, None, libs_out, api_name="libraries")
+        # Results show as soon as Run is clicked (the run's progress shows there), and hide
+        # when the task or model changes.
+        run_btn.click(lambda: gr.update(visible=True), None, results, api_name=False, queue=False)
+        for event in (task.change, repo.change):
+            event(lambda: gr.update(visible=False), None, results, api_name=False, queue=False)
+        run_btn.click(run, [task, repo, revision, device, dtype,
+                            text, image, image2, audio, video, start, end, options],
+                      [status, task, out_json, out_images, out_audio, out_srt,
+                       out_text, out_label, out_highlight, out_annotated],
+                      api_name="run", concurrency_id="model", concurrency_limit=1)
+    return demo
+
+
+if __name__ == "__main__":
+    user, password = os.environ.get("APP_USERNAME"), os.environ.get("APP_PASSWORD")
+    build().queue(max_size=16).launch(
+        auth=(user, password) if user and password else None,
+        max_file_size=os.environ.get("MAX_FILE_SIZE", "4gb"),
+        show_error=True,
+        css=CSS,
+    )
