@@ -1,0 +1,9 @@
+.env*
+__pycache__/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+token
+manifest.json
