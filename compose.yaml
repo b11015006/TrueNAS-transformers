@@ -14,18 +14,16 @@ services:
       # The portal serves the app under /hf/ and strips the prefix; Gradio builds its
       # URLs with it. The portal's login protects the app.
       GRADIO_ROOT_PATH: /hf
-      # Comma-separated repo ids allowed to run their own code (trust_remote_code).
-      TRUST_REMOTE_CODE_REPOS: ""
       # Hub metadata lookups for repo ids that are not cached (no weights); "off" disables.
       HUB_METADATA_URL: https://huggingface.co
     volumes:
-      # The whole HF_HOME (hub cache and token), read-only. The token is used for Hub
-      # metadata lookups (private repos); the portal's login is the gate. uid 568 needs
-      # read access to the dataset root (ACL entry) and the token (root:apps 0640).
+      # The whole HF_HOME (hub cache and token), writable: the app downloads models into
+      # the cache with the token. The portal's login is the gate, and the app never runs
+      # a repo's own code. uid 568 needs rwx on the dataset (ACL entries, with defaults so
+      # new files inherit them) and read access to the token (root:apps 0640).
       - type: bind
         source: ${JUPITER:-/mnt/pool1/Jupiter}/huggingface
         target: /hf
-        read_only: true
         bind:
           create_host_path: false
     deploy:

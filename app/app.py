@@ -23,7 +23,6 @@ import outputs
 
 LOCK = threading.Lock()
 STATE = {"pipe": None, "key": None, "status": "No model loaded."}
-TRUSTED = {r.strip() for r in os.environ.get("TRUST_REMOTE_CODE_REPOS", "").split(",") if r.strip()}
 BOXES = ["text", "image", "image2", "audio", "video"]
 # Input box labels; diffusers calls the text a prompt and the second image a mask.
 DEFAULT_LABELS = {"text": "Text", "image": "Image", "image2": "Second image"}
@@ -294,7 +293,7 @@ def repo_info(repo, revision, task=None):
         parts = [f"**Not cached** (Hub metadata), {info['library']}"
                  + (f". `{what}`" if what else "") + f", Hub task `{tag or 'none'}`"]
         if info.get("auto_map") and not found:
-            parts.append("uses its own code: add it to TRUST_REMOTE_CODE_REPOS to run it")
+            parts.append("uses its own code (trust_remote_code), which this app never runs")
         if found:
             parts.append(f"fits: {', '.join(found)}")
         if hub.size_note(meta):
@@ -322,6 +321,43 @@ def unload():
     with LOCK:
         _unload()
     return STATE["status"]
+
+
+# Formats the app never loads; skipped on download to save space.
+DOWNLOAD_IGNORE = ["*.h5", "*.msgpack", "*.ot", "*.tflite", "*.mlmodel", "*.onnx", "*.onnx_data",
+                   "onnx/*", "openvino/*", "coreml/*", "flax_model*", "tf_model*", "rust_model*"]
+# Pickled weights, skipped when the repo has safetensors (the libraries prefer those).
+PICKLED = ["*.bin", "*.pt", "*.pth", "*.ckpt"]
+
+
+def can_download(repo, revision=None):
+    """Show Download for a repo id that isn't cached."""
+    return gr.update(visible=bool(clean_repo(repo)) and local_info(repo, revision) is None)
+
+
+def download(repo, revision, progress=gr.Progress()):
+    """Download a repo into the HF cache (with the HF token, so accepted gated repos work).
+    The app runs offline (HF_HUB_OFFLINE=1); only this call goes online, holding the model
+    lock so nothing loads meanwhile."""
+    from huggingface_hub import HfApi, snapshot_download
+    from huggingface_hub import constants as hf_constants
+    repo, revision = clean_repo(repo), (revision or "").strip() or None
+    if not repo:
+        raise gr.Error("Enter a repo id")
+    progress(0, desc=f"Downloading {repo}")
+    with LOCK:
+        offline = hf_constants.HF_HUB_OFFLINE
+        hf_constants.HF_HUB_OFFLINE = False
+        try:
+            files = HfApi().list_repo_files(repo, revision=revision)
+            ignore = DOWNLOAD_IGNORE + (PICKLED if any(f.endswith(".safetensors") for f in files) else [])
+            snapshot_download(repo, revision=revision, ignore_patterns=ignore)
+        except Exception as e:
+            raise gr.Error(f"Download of {repo} failed: {type(e).__name__}: {e}")
+        finally:
+            hf_constants.HF_HUB_OFFLINE = offline
+    # Re-commit the id: repo.change then sees the cached model and shows Input.
+    return f"Downloaded `{repo}`.", gr.update(choices=repo_choices(), value=repo)
 
 
 def _model_key(task, repo, revision, device, dtype):
@@ -359,7 +395,9 @@ def _ensure_loaded(key):
     library, task, repo, revision, device, dtype = key
     _unload()
     try:
-        pipe = backends.get(library).load(task, repo, revision, device, dtype, repo in TRUSTED)
+        # Remote code is never run: a repo's own Python would run with the HF token and a
+        # writable cache.
+        pipe = backends.get(library).load(task, repo, revision, device, dtype, False)
     except Exception as e:
         _unload()
         raise gr.Error(f"Loading {repo} as {task} failed: {type(e).__name__}: {e}")
@@ -440,6 +478,7 @@ def build():
         libs_btn = gr.Button("Libraries", visible=False)
         libs_out = gr.JSON(visible=False)
         repo_note = gr.Markdown(HINT, elem_classes="hint")
+        download_btn = gr.Button("Download to cache", visible=False, size="sm")
         status = gr.Markdown(STATE["status"])
 
         # Input and Results appear only once a model is decided: a cached repo with a task.
@@ -535,6 +574,10 @@ def build():
         revision.submit(repo_info, [repo, revision, task], [task, repo_note], api_name=False)
         # Refresh the cached-model suggestions on each page load.
         demo.load(lambda: gr.update(choices=repo_choices()), None, repo, api_name=False)
+        repo.change(can_download, [repo, revision], download_btn, api_name=False, queue=False)
+        revision.submit(can_download, [repo, revision], download_btn, api_name=False, queue=False)
+        download_btn.click(download, [repo, revision], [status, repo], api_name="download",
+                           concurrency_id="model", concurrency_limit=1)
         unload_btn.click(unload, None, status, api_name="unload",
                          concurrency_id="model", concurrency_limit=1)
         libs_btn.click(backends.imported_libraries, None, libs_out, api_name="libraries")

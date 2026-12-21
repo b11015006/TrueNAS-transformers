@@ -65,9 +65,13 @@ API for scripts.
   Its SRT matched that script byte for byte in testing. The pipeline's own
   decoding gave different words and timestamps. The result includes an SRT file;
   with an audio start time, SRT times stay absolute.
-- **Weights stay offline and read-only.** `HF_HUB_OFFLINE=1`; the cache is mounted
-  read-only, and Run refuses a repo that isn't cached. Download models separately (see TrueNAS-ComfyUI's README for the `uv` container).
-  `trust_remote_code` is off unless the repo is listed in `TRUST_REMOTE_CODE_REPOS`.
+- **Download, then run offline.** `HF_HUB_OFFLINE=1`: loading never touches the network,
+  and Run refuses a repo that isn't cached. For a repo id that isn't cached, **Download to
+  cache** fetches it with the HF token (gated repos once their license is accepted),
+  skipping formats the app never loads (ONNX, TF, Flax...) and pickled weights when
+  safetensors exist. Only that call goes online, under the model lock.
+  `trust_remote_code` is always off: a repo's own code would run with the HF token and a
+  writable cache.
 
 The image is PyTorch 2.11.0 with CUDA 12.8 (`sm_75` included) plus `transformers`,
 `diffusers`, `accelerate`, `gradio` and `av` from [requirements.txt](requirements.txt).
@@ -167,13 +171,10 @@ docker compose config --no-normalize
 Use the `services` section of the output. After a verified migration, set
 `JUPITER=/mnt/pool0/Jupiter`, render again and update the app.
 
-1. Bind the `$JUPITER/huggingface` dataset (HF_HOME: hub cache and HF token) read-only
-   at `/hf`. The app is reachable only behind the portal's login. Its root is
-   root-owned 0700 and the token 0600, so give UID 568 read access without recursion:
-   an ACL entry `USER 568 r-x` (and mask) on the root, and `token` as `root:apps` 0640
-   (TrueNAS refuses a named-user ACL entry on the file while group root can't traverse). Make `hub/` and
-   the snapshots and blobs of the models you run readable by UID 568. Download models separately (see TrueNAS-ComfyUI's README for the
-   `uv` container).
+1. Bind the `$JUPITER/huggingface` dataset (HF_HOME: hub cache and HF token) writable
+   at `/hf`. The app is reachable only behind the portal's login. Give UID 568 `rwx` on
+   the dataset with recursive ACL entries plus defaults (new downloads inherit them), and
+   read access to `token` (`root:apps` 0640; the app never writes it).
 2. Confirm NVIDIA support is enabled and the 2080 Ti appears under Apps. Compose
    requests one NVIDIA device. ComfyUI shares the GPU and nothing coordinates VRAM
    between the two apps, so unload a large model (`/unload`) before a big render.
