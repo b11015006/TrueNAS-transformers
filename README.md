@@ -110,16 +110,22 @@ docker run --rm -p 127.0.0.1:7860:7860 -v ~/hf-test/hub:/hf/hub:ro truenas-trans
 
 Every action is an endpoint. `/run` loads the model when the task, repo, revision,
 device or dtype differ from the loaded one, and keeps it loaded for the next call.
-With `gradio_client`:
+On the NAS the app is reached through the portal, which asks for its password and
+uses Caddy's internal CA. With `gradio_client`:
 
 ```python
+import base64
 from gradio_client import Client, handle_file
-c = Client("http://192.168.1.64:7860")           # auth=(user, password) if set
+login = base64.b64encode(b"<user>:<password>").decode()
+c = Client("https://192.168.1.64:8443/hf/", headers={"Authorization": f"Basic {login}"},
+           ssl_verify="caddy-root.crt")     # the portal's root certificate
 opts = c.predict("automatic-speech-recognition", "", "", api_name="/task_info")[0]   # presets JSON
 status, task, raw, images, audio, srt, text, label, highlight, annotated = c.predict(
     "automatic-speech-recognition", "MediaTek-Research/Breeze-ASR-25", "", "auto", "default",
     None, None, None, handle_file("talk.mkv"), None, 0, 0, opts, api_name="/run")
 ```
+
+On the NAS itself, `http://127.0.0.1:7860` needs neither.
 
 `/run` takes task (`None` to detect it), repo id, revision, device and dtype, then
 text, image, second image, audio file, video file, audio start, audio end (0 = to the
@@ -130,13 +136,34 @@ the GPU; `/libraries` lists the libraries imported so far.
 
 ## Deploy on TrueNAS
 
-Not deployed yet. The plan mirrors TrueNAS-ComfyUI: publish the image to
-`ghcr.io/b11015006/truenas-transformers`, render `compose.yaml` with `JUPITER`,
-and install it as a custom app.
+Not deployed yet. Like TrueNAS-ComfyUI, the app runs as a custom app from the
+published image and is reached through
+[TrueNAS-Portal](https://github.com/b11015006/TrueNAS-Portal), at
+`https://192.168.1.64:8443/hf/`.
 
-- Mount only `$JUPITER/huggingface/hub`, read-only. The dataset root holds the
-  HF token. Check that UID 568 can read the hub's `snapshots/` and `blobs/`.
-- The endpoint has no login unless `APP_USERNAME` and `APP_PASSWORD` are set.
-  Limit access to trusted LAN clients.
-- ComfyUI shares the GPU. Nothing coordinates VRAM between the two apps, so
-  unload a large model before a big render.
+Compose uses `JUPITER` with a default of `/mnt/pool1/Jupiter`. Render the
+host paths before pasting into TrueNAS. For example, from WSL at the
+repository root:
+
+```bash
+export JUPITER=/mnt/pool1/Jupiter
+docker compose config --no-normalize
+```
+
+Use the `services` section of the output. After a verified migration, set
+`JUPITER=/mnt/pool0/Jupiter`, render again and update the app.
+
+1. Use the Hub cache in the `$JUPITER/huggingface` dataset. Its root is private
+   (root, 0700) and holds the HF token, so bind only `$JUPITER/huggingface/hub`,
+   read-only. Make `hub/` and the snapshots and blobs of the models you run readable
+   by UID 568. Download models separately (see TrueNAS-ComfyUI's README for the
+   `uv` container).
+2. Confirm NVIDIA support is enabled and the 2080 Ti appears under Apps. Compose
+   requests one NVIDIA device. ComfyUI shares the GPU and nothing coordinates VRAM
+   between the two apps, so unload a large model (`/unload`) before a big render.
+3. In Apps → Discover Apps → Install via YAML, name the app `transformers` and
+   paste the rendered services. The port is published on `127.0.0.1:7860` only.
+4. Add the app to the portal: in TrueNAS-Portal's Caddyfile, `redir /hf /hf/` and a
+   `handle_path /hf/* { reverse_proxy 127.0.0.1:7860 }` block above the gallery,
+   plus a link in `site/index.html`. Upload both files and redeploy `portal`.
+   The app gets `GRADIO_ROOT_PATH=/hf` from Compose, so its URLs fit the path.

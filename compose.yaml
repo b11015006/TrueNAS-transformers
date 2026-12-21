@@ -4,16 +4,16 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "192.168.1.64:7860:7860"
+      - "127.0.0.1:7860:7860"   # reached only through the TrueNAS-Portal app, at /hf/
     mem_limit: 12g
     memswap_limit: 12g
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     environment:
-      # Optional login for the UI and API; set both to enable it.
-      APP_USERNAME: ${APP_USERNAME:-}
-      APP_PASSWORD: ${APP_PASSWORD:-}
+      # The portal serves the app under /hf/ and strips the prefix; Gradio builds its
+      # URLs with it. The portal's login protects the app.
+      GRADIO_ROOT_PATH: /hf
       # Comma-separated repo ids allowed to run their own code (trust_remote_code).
       TRUST_REMOTE_CODE_REPOS: ""
       # Hub metadata lookups for repo ids that are not cached (no weights); "off" disables.
