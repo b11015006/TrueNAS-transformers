@@ -37,6 +37,14 @@ CSS = """
 .picker input { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .picker button { min-height: 42px; white-space: nowrap; }
 .hint { opacity: 0.7; font-size: var(--text-sm); }
+/* Download progress: Gradio's progress overlay lays itself over its component and
+   scrolls when the text is longer; here it sits in the flow, so the area grows with the
+   bars (one line per bar) and nothing scrolls. */
+.dl-progress, .dl-progress > * { height: auto !important; max-height: none !important;
+                                 overflow: hidden !important; }
+.dl-progress .wrap { position: relative !important; inset: auto !important;
+                     overflow: hidden !important; padding: var(--size-2) 0; }
+.dl-progress .meta-text { position: static !important; }
 .section { border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg);
            padding: var(--spacing-xl) !important; }
 .opts { align-items: flex-start; }
@@ -495,7 +503,7 @@ def build():
         download_btn = gr.Button("Download to cache", visible=False, size="sm")
         # Takes the button's place during a download: the only component that shows the
         # download's progress bar, so the picker and the status line stay as they are.
-        download_progress = gr.Markdown(visible=False, min_height=40)
+        download_progress = gr.Markdown(visible=False, elem_classes="dl-progress")
         status = gr.Markdown(STATE["status"])
 
         # Input and Results appear only once a model is decided: a cached repo with a task.
