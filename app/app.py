@@ -44,7 +44,9 @@ CSS = """
                                  overflow: hidden !important; }
 .dl-progress .wrap { position: relative !important; inset: auto !important;
                      overflow: hidden !important; padding: var(--size-2) 0; }
-.dl-progress .meta-text { position: static !important; }
+/* The counters line (progress-text, with meta-text or meta-text-center) is pinned to the
+   bottom right over the bar; put it on its own line below instead. */
+.dl-progress .progress-text { position: static !important; inset: auto !important; }
 .section { border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg);
            padding: var(--spacing-xl) !important; }
 .opts { align-items: flex-start; }
