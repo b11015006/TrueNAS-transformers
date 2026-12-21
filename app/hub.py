@@ -11,15 +11,34 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from huggingface_hub import try_to_load_from_cache
+from huggingface_hub import constants, try_to_load_from_cache
 
 # Base URL for metadata lookups; "off" disables them. Uses plain HTTP so the
 # HF_HUB_OFFLINE setting, which keeps model loading offline, stays in force.
 HUB = os.environ.get("HUB_METADATA_URL", "https://huggingface.co").rstrip("/")
 
 
+def resolve_revision(repo, revision=None):
+    """The revision to read a cached repo at: the one given, else refs/main, else the
+    newest snapshot. A cache copied without its refs/ folders has snapshots but no
+    refs/main, and every lookup at the default revision then misses although the files
+    are there; offline, a snapshot's commit hash finds them."""
+    revision = (revision or "").strip() or None
+    if revision or not repo:
+        return revision
+    root = os.path.join(constants.HF_HUB_CACHE, "models--" + repo.strip().replace("/", "--"))
+    if os.path.isfile(os.path.join(root, "refs", "main")):
+        return None
+    snaps = os.path.join(root, "snapshots")
+    try:
+        names = [d for d in os.listdir(snaps) if os.path.isdir(os.path.join(snaps, d))]
+    except OSError:
+        return None
+    return max(names, key=lambda d: os.path.getmtime(os.path.join(snaps, d))) if names else None
+
+
 def _cached_json(repo, filename, revision=None):
-    path = try_to_load_from_cache(repo, filename, revision=revision)
+    path = try_to_load_from_cache(repo, filename, revision=resolve_revision(repo, revision))
     if not isinstance(path, str):
         return None
     with open(path, encoding="utf-8") as f:

@@ -134,7 +134,8 @@ def _model_class(repo, revision):
 
 
 def _generation_defaults(repo, revision):
-    path = try_to_load_from_cache(repo, "generation_config.json", revision=revision)
+    path = try_to_load_from_cache(repo, "generation_config.json",
+                                  revision=hub.resolve_revision(repo, revision))
     if not isinstance(path, str):
         return {}
     with open(path, encoding="utf-8") as f:
@@ -190,7 +191,8 @@ def dict_schema(option, repo, revision, value):
 
 
 def load(task, repo, revision, device, dtype, trust_remote_code):
-    return pipeline(task, model=repo, revision=revision, device=device, dtype=DTYPES[dtype],
+    return pipeline(task, model=repo, revision=hub.resolve_revision(repo, revision),
+                    device=device, dtype=DTYPES[dtype],
                     trust_remote_code=trust_remote_code)
 
 

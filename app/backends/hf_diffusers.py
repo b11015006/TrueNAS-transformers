@@ -115,7 +115,8 @@ def dict_schema(option, repo, revision, value):
 
 def load(task, repo, revision, device, dtype, trust_remote_code):
     cls = pipeline_class(task, repo, revision)
-    pipe = cls.from_pretrained(repo, revision=revision, dtype=DTYPES[dtype],
+    pipe = cls.from_pretrained(repo, revision=hub.resolve_revision(repo, revision),
+                               dtype=DTYPES[dtype],
                                local_files_only=True)
     pipe.set_progress_bar_config(disable=True)
     return pipe.to(device)

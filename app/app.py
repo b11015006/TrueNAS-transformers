@@ -76,6 +76,23 @@ def library_of(task, repo, revision=None):
     return libs[0] if libs else None
 
 
+def form_repo(library, repo, revision=None):
+    """The repo the option form is built from: a cached repo of that library, else None
+    (the task's own form). A repo that isn't cached, or belongs to the other library,
+    has no pipeline class or config to read options from."""
+    info = local_info(repo, revision)
+    return (repo or "").strip() or None if info and info["library"] == library else None
+
+
+def option_specs(backend, task, repo, revision):
+    """The backend's option specs; none (instead of an error) if the model has no
+    pipeline for the task, e.g. a diffusers class this diffusers version doesn't know."""
+    try:
+        return backend.option_specs(task, repo, revision)
+    except (ValueError, AttributeError, OSError):
+        return []
+
+
 def cached_repos(task=None):
     """Cached model repos; with a task, only those that fit it."""
     try:
@@ -104,18 +121,26 @@ def task_view(task, repo=None, revision=None):
     """Starting options (the presets), the option fields, and which input boxes and result
     components show, for a task (and the model, which decides the library)."""
     library = library_of(task, repo, revision)
+    if library and task not in manifest.tasks(library):
+        # The model's library has no such task (a diffusers task with a transformers
+        # model): repo_info is about to switch the task, so show the bare view meanwhile.
+        library = None
     shown = manifest.output_kinds(library, task) if library else set()
     out = [gr.update(visible=k in shown, value=None) for k in outputs.KINDS]
     if not library:
         return ["{}", [], *[gr.update(visible=box != "image2") for box in BOXES], *out]
     backend = backends.get(library)
-    repo, revision = (repo or "").strip() or None, (revision or "").strip() or None
+    revision = (revision or "").strip() or None
+    repo = form_repo(library, repo, revision)
     used = manifest.boxes(library, task)
-    if repo and hasattr(backend, "input_boxes") and local_info(repo, revision):
-        used = backend.input_boxes(task, repo, revision)  # the model's own pipeline class
+    if repo and hasattr(backend, "input_boxes"):
+        try:
+            used = backend.input_boxes(task, repo, revision)  # the model's own pipeline class
+        except (ValueError, AttributeError, OSError):
+            pass
     labels = BOX_LABELS.get(library, {})
     return [json.dumps(backend.presets(task), ensure_ascii=False),
-            backend.option_specs(task, repo, revision),
+            option_specs(backend, task, repo, revision),
             *[gr.update(visible=box in used, label=labels.get(box, DEFAULT_LABELS.get(box)))
               if box in DEFAULT_LABELS else gr.update(visible=box in used) for box in BOXES], *out]
 
@@ -423,8 +448,9 @@ def build():
                     if library is None or task_name not in manifest.tasks(library):
                         return
                     backend = backends.get(library)
-                    repo_id, rev = (repo_id or "").strip() or None, (rev or "").strip() or None
-                    every = backend.option_specs(task_name, repo_id, rev)
+                    rev = (rev or "").strip() or None
+                    repo_id = form_repo(library, repo_id, rev)
+                    every = option_specs(backend, task_name, repo_id, rev)
                     main = [f for f in every if not fields.is_dict_option(f)]
                     # groups: (option name or None for the top-level options, specs, components)
                     groups = []
