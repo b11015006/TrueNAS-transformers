@@ -632,11 +632,13 @@ def build():
         demo.load(lambda: STATE["status"], None, status, api_name=False)
         repo.change(can_download, [repo, revision], download_btn, api_name=False, queue=False)
         revision.submit(can_download, [repo, revision], download_btn, api_name=False, queue=False)
-        download_btn.click(start_download, None, [download_btn, download_progress],
-                           api_name=False, queue=False) \
+        downloaded = download_btn.click(start_download, None, [download_btn, download_progress],
+                                        api_name=False, queue=False) \
             .then(download, [repo, revision], download_progress, api_name="download",
-                  show_progress="full", concurrency_id="model", concurrency_limit=1) \
-            .then(end_download, [repo, revision], [repo, download_progress, download_btn],
+                  show_progress="full", concurrency_id="model", concurrency_limit=1)
+        # Both outcomes are listed because .then() doesn't run after an error.
+        for event in (downloaded.success, downloaded.failure):
+            event(end_download, [repo, revision], [repo, download_progress, download_btn],
                   api_name=False, queue=False, show_progress="hidden")
         unload_btn.click(unload, None, status, api_name="unload",
                          concurrency_id="model", concurrency_limit=1)
