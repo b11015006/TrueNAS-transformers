@@ -11,6 +11,7 @@ import json
 import mimetypes
 import os
 import threading
+import traceback
 from pathlib import Path
 
 import gradio as gr
@@ -93,10 +94,16 @@ def show(task, repo):
 def vram():
     """The whole GPU's memory as a bar, other apps included: is there room to run something?"""
     if not torch.cuda.is_available():
-        return {"VRAM: no GPU": 0}
-    free, total = torch.cuda.mem_get_info()
+        return "VRAM: no GPU"
+    try:
+        free, total = (n / 2**30 for n in torch.cuda.mem_get_info())
+    except RuntimeError:  # another app fills the card: no room even to ask
+        return "VRAM: full, in use by another app"
     used = total - free
-    return {f"VRAM {used / 2**30:.1f} of {total / 2**30:.1f} GiB": used / total}
+    return (f"VRAM {used:.1f} of {total:.1f} GiB"
+            '<div style="background: var(--border-color-primary); border-radius: 4px">'
+            f'<div style="width: {100 * used / total:.0f}%; height: 6px; border-radius: 4px; '
+            'background: var(--color-accent)"></div></div>')
 
 
 def task_view(task, repo):
@@ -192,11 +199,22 @@ def collect_groups(groups, values):
     return opts
 
 
-def _unload():
-    STATE.update(NOTHING)
+def _free():
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+def _unload():
+    STATE.update(NOTHING)
+    _free()
+
+
+def _explain(e):
+    if isinstance(e, torch.OutOfMemoryError):
+        return ("not enough GPU memory. Under Load settings, set Offloading to model and turn on "
+                "VAE tiling, or try a smaller image.")
+    return f"{type(e).__name__}: {e}"
 
 
 def unload():
@@ -281,13 +299,17 @@ def _ensure_loaded(*choice):
         return task
     library, load_id, repo, device, dtype, memory = key
     _unload()
+    error = None
     try:
         # Remote code is never run: a repo's own Python would run with the HF token and a
         # writable cache.
         pipe = backends.get(library).load(task, repo, device, dtype, False, memory=dict(memory))
     except Exception as e:
+        traceback.print_exc()
+        error = f"Loading {repo} failed: {_explain(e)}"
+    if error:  # outside except: until then the exception holds the half-loaded model
         _unload()
-        raise gr.Error(f"Loading {repo} failed: {type(e).__name__}: {e}")
+        raise gr.Error(error)
     STATE.update(pipe=pipe, key=key, choice=(task, *choice[1:]),
                  status=f"Loaded `{repo}` ({library}, {load_id}) on {device} ({dtype}).")
     return task
@@ -333,7 +355,7 @@ def history_view():
 
 
 def run(task, repo, device, dtype, text, image, image2, audio, video, start, end, options_json,
-        offload="none", vae_slicing=False, vae_tiling=False, layerwise_fp8=False,
+        offload="model", vae_slicing=False, vae_tiling=False, layerwise_fp8=False,
         channels_last=False):
     """Run the model on the inputs. Scripts needn't load it first: it is loaded if it isn't."""
     choice = (task, repo, device, dtype, offload, vae_slicing, vae_tiling, layerwise_fp8,
@@ -347,10 +369,15 @@ def run(task, repo, device, dtype, text, image, image2, audio, video, start, end
     with LOCK:
         task = _ensure_loaded(*choice)
         library = STATE["key"][0]
+        error = None
         try:
             out = backends.get(library).run(STATE["pipe"], task, inputs, opts)
         except Exception as e:
-            raise gr.Error(f"{type(e).__name__}: {e}")
+            traceback.print_exc()
+            error = _explain(e)
+        if error:  # outside except, as in _ensure_loaded: frees what the run had allocated
+            _free()
+            raise gr.Error(error)
         status = STATE["status"]
 
     images = list(out.get("images") or [])
@@ -380,7 +407,7 @@ def build():
             history_btn = gr.Button("History", visible=False)  # API only: the list for scripts
 
         gr.Markdown("# Hugging Face models")
-        vram_bar = gr.Label(vram, show_label=False, show_heading=False)
+        vram_bar = gr.HTML(vram)  # not gr.Label: its bars are buttons
 
         gr.Markdown("### Model")
         with gr.Row():
@@ -397,7 +424,7 @@ def build():
                 new_revision = gr.Textbox(label="Revision", placeholder="default", scale=2)
                 download_btn = gr.Button("Download", scale=1)
             new_about = gr.Markdown()
-            download_note = gr.Markdown(min_height=60)  # room for the progress bar
+            download_note = gr.Markdown(min_height=80)  # what the progress display needs
 
         # How the model is loaded; read-only, like Model, until it is unloaded.
         with gr.Accordion("Load settings", open=False):
@@ -411,7 +438,7 @@ def build():
                 gr.Markdown("Memory (diffusers pipelines)")
                 with gr.Row():
                     offload = gr.Radio(
-                        ["none", "model", "sequential", "group"], value="none",
+                        ["none", "model", "sequential", "group"], value="model",
                         label="Offloading (CUDA)",
                         info="model: one component on the GPU at a time. sequential: layer "
                              "by layer, least memory, very slow. group: layers with CUDA "
@@ -430,7 +457,7 @@ def build():
                                                      "slower.")
 
         load_btn = gr.Button("Load", variant="primary", interactive=False)
-        status = gr.Markdown(STATE["status"], min_height=40)  # room for the progress bar
+        status = gr.Markdown(STATE["status"], min_height=80)  # what the progress display needs
 
         # Input, Options and Results appear while a model is loaded.
         with gr.Column(visible=False) as work:
