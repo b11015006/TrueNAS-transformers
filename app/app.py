@@ -512,10 +512,12 @@ def build():
     with gr.Blocks(title="Hugging Face models", delete_cache=(3600, 3600)) as demo:
         # Everyone who opens the app sees the same files, from any tab, also closed ones.
         with gr.Sidebar(position="right", open=False) as past:
-            gr.Markdown("### Past results\nThe files in the app's temp folder, newest first: results "
-                        "and uploads. Deleted after an hour or two, and when the app is updated.")
+            gr.Markdown("### Past results\nNewest first, with uploads. Deleted after an hour or two, "
+                        "and by app updates.")
             past_empty = gr.Markdown("No results yet.")
-            past_media = gr.Gallery(show_label=False, columns=1, height="auto",
+            # Fills the window below the text ("auto" stops at about half of it), so an opened
+            # image and its buttons stay in view.
+            past_media = gr.Gallery(show_label=False, columns=1, height="calc(100vh - 150px)",
                                     object_fit="contain", interactive=False, visible=False)
             past_files = gr.File(label="Other files", file_count="multiple", interactive=False,
                                  visible=False)
