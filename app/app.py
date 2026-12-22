@@ -233,6 +233,11 @@ def model_decided(repo, revision, task):
     return gr.update(visible=ready)
 
 
+def memory_view(task, repo, revision):
+    """Show the memory options only for diffusers, the only library that uses them."""
+    return gr.update(visible=library_of(task, repo, revision) == "diffusers")
+
+
 def _describe(info):
     if info["library"] == "diffusers":
         return info.get("class_name") or "diffusers pipeline"
@@ -485,10 +490,6 @@ def build():
             repo = gr.Dropdown(repo_choices(), value=None, allow_custom_value=True, label="Repo id",
                                scale=4, min_width=280)
             revision = gr.Textbox(placeholder="default", label="Revision", scale=2, min_width=120)
-            device = gr.Dropdown(["auto", "cuda", "cpu"], value="auto", label="Device", scale=1,
-                                 min_width=100)
-            dtype = gr.Dropdown(["default", "float16", "bfloat16", "float32"], value="default",
-                                label="dtype", scale=2, min_width=130)
         # API only (for scripts): free the GPU without loading something else, and list
         # the libraries imported so far (the smoke test checks the lazy import).
         unload_btn = gr.Button("Unload", visible=False)
@@ -499,13 +500,42 @@ def build():
         # Takes the button's place during a download: the only component that shows the
         # download's progress bar, so the picker and the status line stay as they are.
         download_progress = gr.Markdown(visible=False, min_height=60)
-        status = gr.Markdown(STATE["status"])
+        # How the model is loaded: changing any of these reloads it on the next Run.
+        with gr.Accordion("Load settings", open=False):
+            with gr.Row():
+                device = gr.Dropdown(["auto", "cuda", "cpu"], value="auto", label="Device", scale=1,
+                                     min_width=100)
+                dtype = gr.Dropdown(["default", "float16", "bfloat16", "float32"], value="default",
+                                    label="dtype", scale=2, min_width=130)
+            # The diffusers memory guide's single-GPU options; applied when the pipeline
+            # loads, so changing one reloads it on the next Run.
+            with gr.Column(visible=False) as memory_col:
+                gr.Markdown("Memory (diffusers pipelines)")
+                with gr.Row():
+                    offload = gr.Radio(
+                        ["none", "model", "sequential", "group"], value="none",
+                        label="Offloading (CUDA)",
+                        info="model: one component on the GPU at a time. sequential: layer "
+                             "by layer, least memory, very slow. group: layers with CUDA "
+                             "streams, needs about 2x the model size in RAM.")
+                with gr.Row():
+                    vae_slicing = gr.Checkbox(label="VAE slicing",
+                                              info="Decode a batch one image at a time.")
+                    vae_tiling = gr.Checkbox(label="VAE tiling",
+                                             info="Decode large images in tiles; tones may "
+                                                  "vary slightly between tiles.")
+                    layerwise_fp8 = gr.Checkbox(label="Layerwise casting (fp8)",
+                                                info="Store transformer/UNet weights in fp8, "
+                                                     "compute in the dtype; may lower quality.")
+                    channels_last = gr.Checkbox(label="channels_last (UNet)",
+                                                info="UNet memory format; may be faster or "
+                                                     "slower.")
 
-        # Input and Results appear only once a model is decided: a cached repo with a task.
+        # Input, Options and Results appear only once a model is decided: a cached repo with a task.
         with gr.Column(visible=False) as work:
-            # Input: the boxes the task uses, its options, and Run.
+            # Input: the boxes the task uses.
+            gr.Markdown("### Input")
             with gr.Group():
-                gr.Markdown("### Input")
                 with gr.Row(equal_height=False):
                     text = gr.Textbox(label="Text", lines=4, min_width=240)
                     image = gr.Image(type="pil", label="Image", min_width=240, height=260)
@@ -516,76 +546,58 @@ def build():
                             start = gr.Number(value=0, label="Start (s)", min_width=100)
                             end = gr.Number(value=0, label="End (s, 0 = to the end)", min_width=100)
                     video = gr.File(type="filepath", label="Video file", min_width=240)
-                # Options: one field per option of the task, prefilled with its default.
-                # The fields write into `options`, a hidden JSON of what Run sends (presets and
-                # changed values); `specs` lists the fields. Both are part of the API.
-                options = gr.Textbox("{}", visible=False)
-                specs = gr.JSON(visible=False)
 
-                # The form depends on the model as well (its generation defaults), so it is
-                # rebuilt when the task or repo changes, or a revision is submitted.
-                @gr.render(inputs=[task, repo, revision],
-                           triggers=[task.change, repo.change, revision.submit])
-                def option_form(task_name, repo_id, rev):
-                    library = library_of(task_name, repo_id, rev) if task_name else None
-                    if library is None or task_name not in manifest.tasks(library):
-                        return
-                    backend = backends.get(library)
-                    rev = (rev or "").strip() or None
-                    repo_id = form_repo(library, repo_id, rev)
-                    every = option_specs(backend, task_name, repo_id, rev)
-                    main = [f for f in every if not fields.is_dict_option(f)]
-                    # groups: (option name or None for the top-level options, specs, components)
-                    groups = []
+            # Options: one field per option of the task, prefilled with its default.
+            # The fields write into `options`, a hidden JSON of what Run sends (presets and
+            # changed values); `specs` lists the fields. Both are part of the API.
+            options = gr.Textbox("{}", visible=False)
+            specs = gr.JSON(visible=False)
+
+            # The form depends on the model as well (its generation defaults), so it is
+            # rebuilt when the task or repo changes, or a revision is submitted.
+            @gr.render(inputs=[task, repo, revision],
+                       triggers=[task.change, repo.change, revision.submit])
+            def option_form(task_name, repo_id, rev):
+                library = library_of(task_name, repo_id, rev) if task_name else None
+                if library is None or task_name not in manifest.tasks(library):
+                    return
+                backend = backends.get(library)
+                rev = (rev or "").strip() or None
+                repo_id = form_repo(library, repo_id, rev)
+                every = option_specs(backend, task_name, repo_id, rev)
+                main = [f for f in every if not fields.is_dict_option(f)]
+                # groups: (option name or None for the top-level options, specs, components)
+                groups = []
+                if not every:
+                    return
+                with gr.Accordion("Options", open=True):
                     if main:
-                        with gr.Accordion("Options", open=True):
-                            gr.Markdown("Prefilled with the defaults. Only changed values (and the "
-                                        "app's presets) are sent; an empty box is unset.",)
-                            with gr.Row(equal_height=False):
-                                groups.append((None, main, [option_field(f) for f in main]))
+                        gr.Markdown("Prefilled with the defaults. Only changed values (and the "
+                                    "app's presets) are sent; an empty box is unset.")
+                        with gr.Row(equal_height=False):
+                            groups.append((None, main, [option_field(f) for f in main]))
                     for f in (f for f in every if fields.is_dict_option(f)):
                         groups.append(dict_option_block(backend, f, repo_id, rev))
 
-                    comps = [c for _, _, cs in groups for c in cs]
+                comps = [c for _, _, cs in groups for c in cs]
 
-                    def sync(*values):
-                        try:
-                            return json.dumps(collect_groups(groups, values), ensure_ascii=False)
-                        except ValueError as e:
-                            gr.Warning(str(e))
-                            return gr.update()
+                def sync(*values):
+                    try:
+                        return json.dumps(collect_groups(groups, values), ensure_ascii=False)
+                    except ValueError as e:
+                        gr.Warning(str(e))
+                        return gr.update()
 
-                    for comp in comps:
-                        comp.change(sync, comps, options, api_name=False)
+                for comp in comps:
+                    comp.change(sync, comps, options, api_name=False)
 
-                # The diffusers memory guide's single-GPU options; applied when the pipeline
-                # loads, so changing one reloads it on the next Run.
-                with gr.Accordion("Memory (diffusers pipelines)", open=False):
-                    with gr.Row():
-                        offload = gr.Radio(
-                            ["none", "model", "sequential", "group"], value="none",
-                            label="Offloading (CUDA)",
-                            info="model: one component on the GPU at a time. sequential: layer "
-                                 "by layer, least memory, very slow. group: layers with CUDA "
-                                 "streams, needs about 2x the model size in RAM.")
-                    with gr.Row():
-                        vae_slicing = gr.Checkbox(label="VAE slicing",
-                                                  info="Decode a batch one image at a time.")
-                        vae_tiling = gr.Checkbox(label="VAE tiling",
-                                                 info="Decode large images in tiles; tones may "
-                                                      "vary slightly between tiles.")
-                        layerwise_fp8 = gr.Checkbox(label="Layerwise casting (fp8)",
-                                                    info="Store transformer/UNet weights in fp8, "
-                                                         "compute in the dtype; may lower quality.")
-                        channels_last = gr.Checkbox(label="channels_last (UNet)",
-                                                    info="UNet memory format; may be faster or "
-                                                         "slower.")
-                run_btn = gr.Button("Run", variant="primary", size="lg")
-
-            # Results: shown once Run is clicked, hidden again when the task or model changes.
-            # The components that suit the task (see outputs.BY_TASK), then the raw result.
-            with gr.Group(visible=False) as results:
-                gr.Markdown("### Results")
+            # Results: Run comes after all the settings, with the load status under it.
+            gr.Markdown("### Results")
+            run_btn = gr.Button("Run", variant="primary", size="lg")
+            status = gr.Markdown(STATE["status"])
+            # Shown once Run is clicked, hidden again when the task or model changes: the
+            # components that suit the task (see manifest.output_kinds), then the raw result.
+            with gr.Column(visible=False) as results:
                 out_text = gr.Textbox(label="Text", lines=6, max_lines=30, interactive=False)
                 out_label = gr.Label(label="Scores", num_top_classes=10)
                 out_highlight = gr.HighlightedText(label="Entities", combine_adjacent=False)
@@ -609,12 +621,15 @@ def build():
         # a cached repo with no matching task, where the user picks one by hand.
         for event in (task.change, repo.change):
             event(model_decided, [repo, revision, task], work, api_name=False)
+            event(memory_view, [task, repo, revision], memory_col, api_name=False)
         repo.change(repo_info, [repo, revision, task], [task, repo_note], api_name="repo_info")
         # A quoted id ("org/name") is shown without its quotes once committed.
         repo.change(unquote_repo, repo, repo, api_name=False, queue=False)
         revision.submit(repo_info, [repo, revision, task], [task, repo_note], api_name=False)
         # Refresh the cached-model suggestions on each page load.
         demo.load(lambda: gr.update(choices=repo_choices()), None, repo, api_name=False)
+        # The model outlives the page, so show the current status, not the one at startup.
+        demo.load(lambda: STATE["status"], None, status, api_name=False)
         repo.change(can_download, [repo, revision], download_btn, api_name=False, queue=False)
         revision.submit(can_download, [repo, revision], download_btn, api_name=False, queue=False)
         download_btn.click(start_download, None, [download_btn, download_progress],
@@ -636,7 +651,9 @@ def build():
                             offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last],
                       [status, task, out_json, out_images, out_audio, out_srt,
                        out_text, out_label, out_highlight, out_annotated],
-                      api_name="run", concurrency_id="model", concurrency_limit=1)
+                      api_name="run", concurrency_id="model", concurrency_limit=1) \
+            .failure(lambda: STATE["status"], None, status, api_name=False, queue=False,
+                     show_progress="hidden")  # a failed run returns no status
     return demo
 
 

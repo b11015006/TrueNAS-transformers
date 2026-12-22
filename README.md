@@ -64,7 +64,7 @@ API for scripts.
   `local/_components/` (folders starting with `_` or `.` aren't listed). A pre-quantized
   component saved with `save_pretrained` carries its own `quantization_config`, so it loads
   quantized with no extra setting; `bitsandbytes` is in the image for that.
-- **Memory options for diffusers pipelines** (Input → Memory), from diffusers'
+- **Memory options for diffusers pipelines** (Model → Load settings), from diffusers'
   [memory guide](https://huggingface.co/docs/diffusers/optimization/memory) for one GPU:
   offloading (`enable_model_cpu_offload`, `enable_sequential_cpu_offload` or
   `enable_group_offload` leaf-level with CUDA streams; CUDA only, instead of `.to(device)`),
