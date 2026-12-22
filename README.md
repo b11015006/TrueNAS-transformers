@@ -13,8 +13,7 @@ API for scripts.
   model and a Whisper run never overlap on the GPU.
 - **Which library:** a cached `model_index.json` means diffusers (checked first,
   since diffusers repos keep their parts' `config.json` in subfolders); a
-  `config.json` means transformers. For a repo that isn't cached, the Hub's
-  `library_name` and `config` decide. Other repos (plain PyTorch, ...) are flagged.
+  `config.json` means transformers.
 - **transformers tasks** come from `SUPPORTED_TASKS`; options from each pipeline's
   `__call__` docstring and `_sanitize_parameters` signature.
 - **diffusers tasks** come from the AutoPipeline mappings: text-to-image,
@@ -31,20 +30,13 @@ API for scripts.
   (checkbox, choice, number, text or JSON) and prefilled with its default. Only
   changed values and the app's presets (Whisper timestamps and decoding settings,
   empty `candidate_labels`) are sent; an empty box is unset.
-- **Task, then repo id.** Task filters the Repo id suggestions, which are the cached
-  models that fit it. Choosing a model (pick it, or type an id and press Enter) sets
-  the task from the model and greys Task out. A task the model fits is kept;
-  otherwise it is replaced by the best match, with a note. Clearing the repo id
-  unlocks Task. For a cached repo the tasks come from its `config.json`
-  architectures, matched against each task's model classes. For an id that isn't
-  cached, the app asks the Hub's metadata API (one small JSON request, no weights)
-  for the task tag, architectures, parameter count and gated flag, and shows the
-  float16 size, using the HF token if one is in `HF_HOME` (needed for private repos;
-  gated repos' metadata is public). Set `HUB_METADATA_URL=off` to disable it. To look
-  up an id that a cached model's name starts with (Enter would pick that suggestion),
-  type it in quotes: `"org/name"` or `'org/name'`.
-- **Caches without `refs/`.** A cache copied without its `refs/` folders has no
-  `refs/main`; the app then reads and loads the newest snapshot.
+- **Model, then task.** Model lists what is on disk and fits at least one task: the Hub cache
+  and the local folders. Task offers only what that model does, from its `config.json`
+  architectures (transformers) or its pipeline class (diffusers). A class that both generates
+  and edits (FLUX 3, Qwen-Image 2.1) needs a line in `EXTRA_TASKS` (`app/manifest.py`) if
+  diffusers' task tables don't list both; its image box shows for image-to-image only.
+- **VRAM bar.** The whole GPU's use (`torch.cuda.mem_get_info`), other apps included, to see
+  whether there is room before a run. Reading it keeps about 0.15 GiB in use on a 2080 Ti.
 - **Dict options get their own block.** `generate_kwargs` lists the chosen model's
   `generate()` arguments and `GenerationConfig`'s fields, prefilled from the model's
   cached `generation_config.json`; presets and short model settings first, the rest
@@ -77,7 +69,6 @@ API for scripts.
   The default dtype is bfloat16: FLUX 3 gives black images in float16. When quantizing a
   FLUX 3 transformer, keep `x_embedders`, `context_embedder`, the timestep embedders,
   `norm_out` and `proj_out` unquantized: diffusers reads the compute dtype from them.
-  New pipeline classes need their tasks in `MODULAR_TASKS` (`app/manifest.py`).
 - **bfloat16 on older GPUs.** Without native bfloat16 (2080 Ti), PyTorch's memory-efficient
   attention doesn't take it, so diffusers runs do just the attention in float32. NF4 parts are
   faster there with `"bnb_4bit_compute_dtype": "float32"` in their `config.json` (FLUX 3 at
@@ -98,8 +89,9 @@ API for scripts.
   decoding gave different words and timestamps. The result includes an SRT file;
   with an audio start time, SRT times stay absolute.
 - **Download, then run offline.** `HF_HUB_OFFLINE=1`: loading never touches the network,
-  and Run refuses a repo that isn't cached. For a repo id that isn't cached, **Download to
-  cache** fetches it with the HF token (gated repos once their license is accepted),
+  and Run refuses a repo that isn't cached. **Download a model** shows the download size and
+  whether the app can run the repo (`HUB_METADATA_URL=off` turns that lookup off), then fetches
+  it with the HF token (gated repos once their license is accepted),
   skipping formats the app never loads (ONNX, TF, Flax...) and pickled weights when
   safetensors exist. Only that call goes online, under the model lock.
   `trust_remote_code` is always off: a repo's own code would run with the HF token and a
@@ -149,7 +141,7 @@ docker run --rm -p 127.0.0.1:10001:80 -v ~/hf-test/hub:/hf/hub:ro truenas-transf
 
 ## API
 
-Every action is an endpoint. `/run` loads the model when the task, repo, revision,
+Every action is an endpoint. `/run` loads the model when the task, model,
 device or dtype differ from the loaded one, and keeps it loaded for the next call.
 On the NAS the app is reached through the portal, which asks for its password and
 uses Caddy's internal CA. With `gradio_client`:
@@ -158,21 +150,23 @@ uses Caddy's internal CA. With `gradio_client`:
 import base64
 from gradio_client import Client, handle_file
 login = base64.b64encode(b"<user>:<password>").decode()
-c = Client("https://192.168.1.64:8443/hf/", headers={"Authorization": f"Basic {login}"},
+c = Client("https://192.168.1.64:10000/hf/", headers={"Authorization": f"Basic {login}"},
            ssl_verify="caddy-root.crt")     # the portal's root certificate
-opts = c.predict("automatic-speech-recognition", "", "", api_name="/task_info")[0]   # presets JSON
-status, task, raw, images, audio, srt, text, label, highlight, annotated = c.predict(
-    "automatic-speech-recognition", "MediaTek-Research/Breeze-ASR-25", "", "auto", "default",
+asr = ("automatic-speech-recognition", "MediaTek-Research/Breeze-ASR-25")
+opts = c.predict(*asr, api_name="/task_info")[0]   # presets JSON
+status, raw, images, audio, srt, text, label, highlight, annotated = c.predict(
+    *asr, "auto", "default",
     None, None, None, handle_file("talk.mkv"), None, 0, 0, opts, api_name="/run")
 ```
 
 On the NAS itself, `http://127.0.0.1:10001` needs neither.
 
-`/run` takes task (`None` to detect it), repo id, revision, device and dtype, then
+`/run` takes task (`None`: the model's first), model, device and dtype, then
 text, image, second image, audio file, video file, audio start, audio end (0 = to the
-end) and the options JSON. `null` options are dropped. `/repo_info` takes a repo id,
-revision and task, and returns the task to use and a note. `/task_info` takes task,
-repo id and revision, and returns the presets and the option fields. `/unload` frees
+end) and the options JSON. `null` options are dropped. `/model_info` takes a
+model and a task, and returns the tasks it does and the one to use. `/task_info` takes task
+and model, and returns the presets and the option fields. `/download` takes a repo id and a
+revision; `/history` lists the past results. `/unload` frees
 the GPU; `/libraries` lists the libraries imported so far.
 
 ## Publish a release

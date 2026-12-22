@@ -25,8 +25,8 @@ def check(name, ok, detail=""):
 def run(task, repo, text=None, image=None, audio=None, start=0, end=0, options="{}", image2=None):
     """Returns (status, raw JSON, images, audio, srt, text, label, highlight, annotated).
     Run loads the model itself."""
-    status, _task, *rest = client.predict(task, repo, "", "cpu", "default", text, image, image2, audio,
-                                          None, start, end, options, api_name="/run")
+    status, *rest = client.predict(task, repo, "cpu", "default", text, image, image2, audio,
+                                   None, start, end, options, api_name="/run")
     return [status, *rest]
 
 
@@ -34,15 +34,17 @@ def run(task, repo, text=None, image=None, audio=None, start=0, end=0, options="
 check("no library imported at startup", client.predict(api_name="/libraries") == [],
       client.predict(api_name="/libraries"))
 
+# A component type the browser has no code for leaves the page loading forever.
+check("Task is a dropdown in the browser", any(c["type"] == "dropdown" and c["props"].get("label") == "Task"
+                                               for c in client.config["components"]))
+
 # Task list and options come from the installed transformers.
-info = client.predict("automatic-speech-recognition", "", "", api_name="/task_info")
+info = client.predict("automatic-speech-recognition", "openai/whisper-tiny", api_name="/task_info")
 names = [f["name"] for f in info[1]]
 check("task_info ASR option fields", {"chunk_length_s", "return_timestamps", "generate_kwargs"} <= set(names),
       names)
 check("task_info starts from the presets", set(json.loads(info[0])) == {"return_timestamps", "generate_kwargs"},
       info[0][:60])
-info = client.predict("zero-shot-classification", "", "", api_name="/task_info")
-check("task_info docstring option", "candidate_labels" in [f["name"] for f in info[1]])
 
 # Output converters, on result shapes of tasks without a cached test model.
 sys.path.insert(0, "/opt/app")
@@ -66,7 +68,7 @@ check("embeddings show only raw JSON", manifest.output_kinds("transformers", "fe
 # Dict options become their own blocks, with keys from the chosen model.
 import app as webapp  # noqa: E402
 asr_preset = hf.PRESETS["automatic-speech-recognition"]["generate_kwargs"]
-gen = hf.dict_schema("generate_kwargs", "openai/whisper-tiny", None, asr_preset)
+gen = hf.dict_schema("generate_kwargs", "openai/whisper-tiny", asr_preset)
 names = {s["name"] for s in gen}
 check("generate_kwargs keys from Whisper.generate", {"language", "no_speech_threshold"} <= names)
 check("generate_kwargs keys from GenerationConfig", {"max_new_tokens", "num_beams"} <= names)
@@ -80,9 +82,9 @@ check("untouched block sends only presets", fields.collect_specs(gen, raw) == as
 raw[[s["name"] for s in gen].index("max_length")] = "200"
 check("changed key sent", fields.collect_specs(gen, raw).get("max_length") == 200)
 check("bare word in JSON field is text", fields.parse_value({"kind": "json", "name": "x"}, "zh") == "zh")
-tok = hf.dict_schema("tokenizer_kwargs", "x", None, None)
+tok = hf.dict_schema("tokenizer_kwargs", "x", None)
 check("tokenizer keys from the tokenizer docs", {"padding", "truncation"} <= {s["name"] for s in tok})
-check("unknown dict option is a table", hf.dict_schema("forward_params", "x", None, None) is None)
+check("unknown dict option is a table", hf.dict_schema("forward_params", "x", None) is None)
 table_group = ("forward_params", {"preset": False}, [None])
 check("key/value table collected", webapp.collect_groups([table_group], [[["do_sample", "true"], ["", ""]]])
       == {"forward_params": {"do_sample": True}})
@@ -102,43 +104,35 @@ try:
 except ValueError as e:
     check("bad JSON rejected", "candidate_labels" in str(e), str(e))
 
-def task_value(update):
-    """/repo_info returns the Task update; with interactive set it arrives as a dict."""
-    return update.get("value") if isinstance(update, dict) else update
+def offered(update):
+    """The tasks Task offers for a model, from /model_info."""
+    return [c[-1] if isinstance(c, (list, tuple)) else c for c in update.get("choices") or []]
 
 
-def locked(update):
-    return isinstance(update, dict) and update.get("interactive") is False
+# A model's tasks come from its config.json, best match first.
+task = client.predict("openai/whisper-tiny", None, api_name="/model_info")
+check("Task is set from the model", task["value"] == "automatic-speech-recognition" and task["interactive"], task)
+check("Task offers only what the model does", "text-to-image" not in offered(task), offered(task))
+task = client.predict("openai/whisper-tiny", "feature-extraction", api_name="/model_info")
+check("fitting task is kept", task["value"] == "feature-extraction", task["value"])
+task = client.predict("openai/whisper-tiny", "text-to-image", api_name="/model_info")
+check("unfitting task is replaced", task["value"] == "automatic-speech-recognition", task["value"])
 
-
-# A cached repo: tasks from its config.json, best match first.
-task, note = client.predict("openai/whisper-tiny", "", None, api_name="/repo_info")
-check("cached repo task", task_value(task) == "automatic-speech-recognition" and "Cached" in note, note)
-check("task greyed out once a model is chosen", locked(task), task)
-task, note = client.predict("openai/whisper-tiny", "", "feature-extraction", api_name="/repo_info")
-check("fitting task is kept", task_value(task) == "feature-extraction" and "changed" not in note, task)
-task, note = client.predict("openai/whisper-tiny", "", "text-classification", api_name="/repo_info")
-check("unfitting task is overridden",
-      task_value(task) == "automatic-speech-recognition" and "changed from" in note,
-      note[:90])
-
-# A repo that isn't cached: Hub metadata only, no weights. Needs internet.
-task, note = client.predict("openai/clip-vit-base-patch32", "", None, api_name="/repo_info")
-if "lookup failed" in note:
+# The line before a download: Hub metadata only, no weights. Needs internet.
+import hub  # noqa: E402
+note = hub.about("openai/clip-vit-base-patch32")
+if "Could not look up" in note:
     print("skip Hub lookup (no internet):", note)
 else:
-    check("Hub lookup task", task_value(task) == "zero-shot-image-classification", note)
-    check("Hub lookup says not cached", "Not cached" in note, "")
-    task, note = client.predict("facebook/VGGT-1B", "", "feature-extraction", api_name="/repo_info")
-    check("unsupported repo is flagged", "Not a transformers or diffusers model" in note, note[:100])
-    task, note = client.predict("stabilityai/stable-diffusion-xl-base-1.0", "", None, api_name="/repo_info")
-    check("Hub lookup of a diffusers repo", task_value(task) == "text-to-image" and "diffusers" in note,
-          note[:110])
+    check("download size, weights counted once", re.search(r": 0\.6 GB", note) and "can't run" not in note, note)
+    check("a repo the app can't run is flagged", "can't run it" in hub.about("facebook/VGGT-1B"), "")
+    check("diffusers pipeline is fine", "can't run" not in hub.about("stabilityai/stable-diffusion-xl-base-1.0"), "")
+    check("modular Hub repo is flagged", "can't run it" in hub.about("black-forest-labs/flux-3-image-klein"), "")
 try:
     run(None, "openai/clip-vit-base-patch32", text="x")
     check("run refuses an uncached repo", False, "it ran")
 except Exception as e:
-    check("run refuses an uncached repo", "no model_index.json or config.json" in str(e), str(e)[:80])
+    check("run refuses an uncached repo", "not a model on disk" in str(e), str(e)[:80])
 
 # Text classification.
 SST2 = "distilbert/distilbert-base-uncased-finetuned-sst-2-english"
@@ -146,8 +140,13 @@ status, *out = run("text-classification", SST2, text="I really enjoyed this, it 
 check("run loads the model", "Loaded" in status and "text-classification" in status, status)
 check("text-classification", out[0][0]["label"] == "POSITIVE", out[0])
 check("label output", isinstance(out[5], dict) and out[5].get("label") == "POSITIVE", out[5])
-status, *out = run("image-classification", SST2, text="Dreadful and boring.")
-check("run overrides an unfitting task", "text-classification" in status, status)
+try:
+    run("image-classification", SST2, text="x")
+    check("run refuses a task the model doesn't do", False, "it ran")
+except Exception as e:
+    check("run refuses a task the model doesn't do", "only: text-classification" in str(e), str(e)[:80])
+status, *out = run(None, SST2, text="Dreadful and boring.")
+check("run finds the task itself", "text-classification" in status, status)
 check("second run reuses the model", out[0][0]["label"] == "NEGATIVE", out[0])
 
 # Image classification from a generated picture.
@@ -197,16 +196,13 @@ first = re.search(r"(\d\d):(\d\d):(\d\d),\d{3} -->", srt)
 first_s = int(first.group(2)) * 60 + int(first.group(3)) if first else -1
 check("SRT offset for range", 19 <= first_s <= 25, f"first cue at {first_s}s")
 
-task, note = client.predict("", "", "text-classification", api_name="/repo_info")
-check("clearing the model unlocks the task", isinstance(task, dict) and task.get("interactive") is True, task)
 check("transformers runs never import diffusers", client.predict(api_name="/libraries") == ["transformers"],
       client.predict(api_name="/libraries"))
 # diffusers: a cached pipeline repo (model_index.json, no root config.json).
 SD = "hf-internal-testing/tiny-sd-pipe"
-task, note = client.predict(SD, "", None, api_name="/repo_info")
-check("cached diffusers repo", task_value(task) == "text-to-image" and "Cached, diffusers" in note
-      and "inpainting" in note, note[:110])
-info = client.predict("text-to-image", SD, "", api_name="/task_info")
+task = client.predict(SD, None, api_name="/model_info")
+check("Task can switch to the model's other tasks", offered(task) == ["text-to-image", "image-to-image", "inpainting"], task)
+info = client.predict("text-to-image", SD, api_name="/task_info")
 names = [f["name"] for f in info[1]]
 check("diffusers options from __call__", {"seed", "num_inference_steps", "guidance_scale", "negative_prompt"}
       <= set(names) and not any("embeds" in n or n in ("latents", "prompt") for n in names), names)
@@ -215,13 +211,20 @@ check("diffusers options from __call__", {"seed", "num_inference_steps", "guidan
 text_u, image_u, mask_u = info[2], info[3], info[4]
 check("SD text-to-image shows only the prompt", text_u.get("visible") and text_u.get("label") == "Prompt"
       and not image_u.get("visible") and not mask_u.get("visible"), [text_u, image_u, mask_u])
-info = client.predict("inpainting", SD, "", api_name="/task_info")
+info = client.predict("inpainting", SD, api_name="/task_info")
 check("inpainting shows image and mask", info[3].get("visible") and info[4].get("visible")
       and info[4].get("label", "").startswith("Mask"), info[4])
 # A prompt with commas through the generated fields (JSON-kind field, plain text).
 from backends import hf_diffusers  # noqa: E402
 sd_specs = hf_diffusers.option_specs("text-to-image", SD)
 raw = [fields.display(s) for s in sd_specs]
+# One class for both jobs takes its image only for editing (the hidden box may still hold one).
+import diffusers  # noqa: E402
+import inspect  # noqa: E402
+qwen = diffusers.QwenImage21Pipeline
+names = [hf_diffusers._input_names(qwen, inspect.signature(qwen.__call__).parameters, t)
+         for t in ("text-to-image", "image-to-image")]
+check("Qwen takes an image only for editing", names == [["prompt"], ["prompt", "image"]], names)
 raw[[s["name"] for s in sd_specs].index("negative_prompt")] = "blurry, low quality"
 check("comma prompt in a field is text", fields.collect_specs(sd_specs, raw).get("negative_prompt")
       == "blurry, low quality")

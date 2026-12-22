@@ -52,25 +52,30 @@ def presets(task):
     return {}
 
 
-def input_boxes(task, repo, revision):
+def _input_names(cls, params, task):
+    """Which of a pipeline's parameters are inputs of the task. A class that generates and edits
+    takes its image only for editing."""
+    tasks = manifest.candidates({"library": "diffusers", "class_name": cls.__name__})
+    skip = {"image"} if task.startswith("text-to-") and "image-to-image" in tasks else set()
+    return [name for name in INPUT_BOXES if name in params and name not in skip]
+
+
+def input_boxes(task, repo):
     """The input boxes the chosen model's pipeline class takes for this task."""
-    if is_modular(repo, revision):
-        params = {p.name for p in modular_blocks(repo, revision).inputs}
-        if task.startswith("text-to-"):
-            params.discard("image")  # an image selects the editing workflow
-    else:
-        params = inspect.signature(pipeline_class(task, repo, revision).__call__).parameters
-    return {box for name, box in INPUT_BOXES.items() if name in params}
+    cls = pipeline_class(task, repo)
+    params = ({p.name for p in modular_blocks(repo).inputs} if is_modular(repo)
+              else inspect.signature(cls.__call__).parameters)
+    return {INPUT_BOXES[name] for name in _input_names(cls, params, task)}
 
 
-def is_modular(repo, revision):
-    return bool((hub.cached_info(repo, revision) or {}).get("blocks"))
+def is_modular(repo):
+    return bool((hub.cached_info(repo) or {}).get("blocks"))
 
 
-def modular_blocks(repo, revision):
+def modular_blocks(repo):
     """The blocks of a local modular pipeline. The prompt upsampler (a separate 9B model) is
     left out unless the folder has it, so the prompt is used as typed."""
-    name = hub.cached_info(repo, revision)["blocks"]
+    name = hub.cached_info(repo)["blocks"]
     blocks = getattr(diffusers, name, None)
     if blocks is None:
         raise ValueError(f"this diffusers version has no {name}")
@@ -82,9 +87,9 @@ def modular_blocks(repo, revision):
 
 
 @lru_cache
-def pipeline_class(task, repo, revision):
+def pipeline_class(task, repo):
     """The pipeline class that runs `task` for a cached diffusers repo."""
-    info = hub.cached_info(repo, revision) or {}
+    info = hub.cached_info(repo) or {}
     native = info.get("class_name")
     families = manifest.data()["diffusers"]["families"]
     for by_task in families.values():
@@ -113,9 +118,9 @@ def _annotation_kind(annotation):
 SEED = "Random seed. Empty: a new seed each run, shown in the raw result."
 
 
-def _modular_specs(repo, revision):
+def _modular_specs(repo):
     specs = [fields.spec("seed", "int", None, help_text=SEED)]
-    for p in modular_blocks(repo, revision).inputs:
+    for p in modular_blocks(repo).inputs:
         if not p.name or p.name in SKIP or p.kwargs_type or "embeds" in p.name:
             continue
         kind = _annotation_kind(inspect.Parameter.empty if p.type_hint is None else p.type_hint)
@@ -129,10 +134,10 @@ def _modular_specs(repo, revision):
 
 
 @lru_cache
-def _specs(task, repo, revision):
-    if is_modular(repo, revision):
-        return _modular_specs(repo, revision)
-    cls = pipeline_class(task, repo, revision)
+def _specs(task, repo):
+    if is_modular(repo):
+        return _modular_specs(repo)
+    cls = pipeline_class(task, repo)
     docs = fields.parse_args_doc(inspect.getdoc(cls.__call__))
     specs = [fields.spec("seed", "int", None, help_text=SEED)]
     for p in list(inspect.signature(cls.__call__).parameters.values()):
@@ -151,12 +156,12 @@ def _specs(task, repo, revision):
     return specs
 
 
-def option_specs(task, repo=None, revision=None):
+def option_specs(task, repo=None):
     """__call__ options of the pipeline class; none until a model is chosen."""
-    return _specs(task, repo, revision) if repo else []
+    return _specs(task, repo) if repo else []
 
 
-def dict_schema(option, repo, revision, value):
+def dict_schema(option, repo, value):
     return None  # dict options (cross_attention_kwargs...) are key/value tables
 
 
@@ -164,14 +169,14 @@ def dict_schema(option, repo, revision, value):
 OFFLOAD = ["none", "model", "sequential", "group"]
 
 
-def _load_modular(repo, revision, device, dtype, offload):
+def _load_modular(repo, device, dtype, offload):
     """Build the pipeline and load its components from the local folder; the VAE runs in
     float32, as the FLUX 3 docs do. Model offload is the components manager's."""
     if offload not in ("none", "model"):
         raise ValueError(f"modular pipelines support model offloading only, not {offload!r}")
     offload = offload == "model" and device.startswith("cuda")
     manager = diffusers.ComponentsManager() if offload else None
-    pipe = modular_blocks(repo, revision).init_pipeline(hub.local_path(repo),
+    pipe = modular_blocks(repo).init_pipeline(hub.local_path(repo),
                                                         components_manager=manager)
     pipe.load_components(dtype={"vae": torch.float32, "default": DTYPES[dtype]},
                          local_files_only=True)
@@ -187,20 +192,20 @@ def _load_modular(repo, revision, device, dtype, offload):
     return pipe, offload
 
 
-def load(task, repo, revision, device, dtype, trust_remote_code, memory=None):
+def load(task, repo, device, dtype, trust_remote_code, memory=None):
     """Load the pipeline and apply the memory options of the diffusers memory guide, in its
     order: layerwise casting and channels_last on the denoiser, VAE slicing and tiling, then
     either an offload method (which places the parts itself; never .to(device) first) or
     .to(device). Offloading applies on CUDA only."""
     memory = memory or {}
     offload = memory.get("offload", "none")
-    if is_modular(repo, revision):
-        pipe, placed = _load_modular(repo, revision, device, dtype, offload)
+    if is_modular(repo):
+        pipe, placed = _load_modular(repo, device, dtype, offload)
         offload = "none"
     else:
-        cls = pipeline_class(task, repo, revision)
+        cls = pipeline_class(task, repo)
         pipe = cls.from_pretrained(hub.model_ref(repo),
-                                   revision=hub.resolve_revision(repo, revision),
+                                   revision=hub.resolve_revision(repo),
                                    dtype=DTYPES[dtype],
                                    local_files_only=True)
         placed = False
@@ -265,20 +270,14 @@ def run(pipe, task, inputs, opts):
     if seed is None:
         seed = random.randrange(2**31)
     modular = isinstance(pipe, diffusers.ModularPipeline)
-    if modular:
-        params = {p.name for p in pipe.blocks.inputs}
-        if task.startswith("text-to-"):
-            params.discard("image")
-    else:
-        params = inspect.signature(type(pipe).__call__).parameters
+    params = ({p.name for p in pipe.blocks.inputs} if modular
+              else inspect.signature(type(pipe).__call__).parameters)
     kwargs = {}
-    for kw, box in INPUT_BOXES.items():
-        if kw not in params:
-            continue
-        v = inputs.get(box)
-        if box == "video" and v:
+    for kw in _input_names(type(pipe), params, task):
+        v = inputs.get(INPUT_BOXES[kw])
+        if INPUT_BOXES[kw] == "video" and v:
             v = media.decode_frames(v)
-        if v not in (None, "") and kw in params:
+        if v not in (None, ""):
             kwargs[kw] = v
     device = pipe.device.type if pipe.device.type != "mps" else "cpu"
     if modular:

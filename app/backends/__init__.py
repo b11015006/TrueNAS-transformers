@@ -1,10 +1,10 @@
 """One adapter per library, imported only when a model needs it.
 
 Each adapter module offers:
-  option_specs(task, repo, revision)           option field specs (see fields.py)
-  dict_schema(option, repo, revision, value)   key fields of a dict option, or None
+  option_specs(task, repo)           option field specs (see fields.py)
+  dict_schema(option, repo, value)   key fields of a dict option, or None
   presets(task)                                options sent before any field is touched
-  load(task, repo, revision, device, dtype, trust_remote_code) -> pipeline
+  load(task, repo, device, dtype, trust_remote_code) -> pipeline
   run(pipe, task, inputs, opts) -> {"raw", and result kinds: text, label, highlight,
                                      annotated, images, audio, srt}
 """

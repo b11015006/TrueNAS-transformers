@@ -51,9 +51,11 @@ TRANSFORMERS_OUTPUTS = {
     "any-to-any": {"text"},
     "table-question-answering": {"text"},
 }
-# Tasks of diffusers modular pipelines, which the AutoPipeline mappings don't list.
-MODULAR_TASKS = {
+# Tasks the AutoPipeline mappings don't list for a pipeline class. Without an image these
+# pipelines generate, with one they edit it.
+EXTRA_TASKS = {
     "Flux3DistilledModularPipeline": ["text-to-image", "image-to-image"],
+    "QwenImage21Pipeline": ["text-to-image", "image-to-image"],
 }
 DIFFUSERS_OUTPUTS = {"text-to-audio": {"audio"}}  # every other diffusers task: images/frames
 
@@ -62,16 +64,6 @@ DIFFUSERS_OUTPUTS = {"text-to-audio": {"audio"}}  # every other diffusers task: 
 def data():
     with open(Path(__file__).with_name("manifest.json"), encoding="utf-8") as f:
         return json.load(f)
-
-
-def tasks(library=None):
-    """Task names of one library, or of both."""
-    libs = [library] if library else LIBRARIES
-    return sorted({t for lib in libs for t in data()[lib]["tasks"]})
-
-
-def libraries_for(task):
-    return [lib for lib in LIBRARIES if task in data()[lib]["tasks"]]
 
 
 def input_spec(library, task):
@@ -94,27 +86,21 @@ def output_kinds(library, task):
     return TRANSFORMERS_OUTPUTS.get(task, set())
 
 
-def candidates(info, hub_tag=None):
-    """Tasks a model fits, best first, from hub.cached_info()/remote_info() output.
-    transformers: the Hub tag, tasks whose model classes include the architectures, then
-    tasks that accept the model type. diffusers: the Hub tag, the task of the pipeline
-    class itself, then the other tasks of its family (e.g. SD text-to-image also does
-    image-to-image and inpainting)."""
-    library = info.get("library")
-    if library not in LIBRARIES:
+def candidates(info):
+    """Tasks a model fits, best first, from hub.cached_info(); [] for None.
+    transformers: tasks whose model classes include the architectures, then tasks that accept
+    the model type. diffusers: the task of the pipeline class itself, then the other tasks of
+    its family (e.g. SD text-to-image also does image-to-image and inpainting)."""
+    if not info:
         return []
-    lib = data()[library]
-    out = [hub_tag] if hub_tag in lib["tasks"] else []
-    if library == "transformers":
-        found = [t for a in info.get("architectures") or [] for t in lib["classes"].get(a, [])]
-        found += lib["model_types"].get(info.get("model_type"), [])
+    lib = data()[info["library"]]
+    if info["library"] == "transformers":
+        found = [t for a in info["architectures"] for t in lib["classes"].get(a, [])]
+        found += lib["model_types"].get(info["model_type"], [])
     else:
-        name = info.get("class_name")
-        fams = [f for f, by_task in lib["families"].items() if name in by_task.values()]
-        found = [t for f in fams for t, c in lib["families"][f].items() if c == name]
-        found += [t for f in fams for t in lib["families"][f]]
-        found += [t for t in MODULAR_TASKS.get(name, []) if t in lib["tasks"]]
-    for t in found:
-        if t not in out:
-            out.append(t)
-    return out
+        name = info["class_name"]
+        fams = [by_task for by_task in lib["families"].values() if name in by_task.values()]
+        found = [t for by_task in fams for t, c in by_task.items() if c == name]
+        found += [t for by_task in fams for t in by_task] + EXTRA_TASKS.get(name, [])
+    return list(dict.fromkeys(found))
+

@@ -102,7 +102,7 @@ def _fields(task):
     return out
 
 
-def option_specs(task, repo=None, revision=None):
+def option_specs(task, repo=None):
     """Option field specs for a task (the same for every model of the task)."""
     return _fields(task)
 
@@ -124,16 +124,16 @@ TOKENIZER_OPTIONS = {"tokenizer_kwargs", "tokenize_kwargs", "tokenizer_encode_kw
 SHOWN_MAX_LEN = 80
 
 
-def _model_class(repo, revision):
-    for arch in (hub.cached_config(repo, revision) or {}).get("architectures") or []:
+def _model_class(repo):
+    for arch in (hub.cached_config(repo) or {}).get("architectures") or []:
         cls = getattr(transformers, arch, None)
         if cls is not None:
             return cls
     return None
 
 
-def _generation_defaults(repo, revision):
-    path = hub.cached_file(repo, "generation_config.json", revision)
+def _generation_defaults(repo):
+    path = hub.cached_file(repo, "generation_config.json")
     if path is None:
         return {}
     with open(path, encoding="utf-8") as f:
@@ -169,18 +169,18 @@ def _specs_from_docs(docs, defaults, pre):
     return specs
 
 
-def dict_schema(option, repo, revision, value):
+def dict_schema(option, repo, value):
     """Key fields for a dict option of the chosen model, or None for a key/value table."""
     pre = value if isinstance(value, dict) else {}
     if option == "generate_kwargs":
         docs = {}
-        cls = _model_class(repo, revision)
+        cls = _model_class(repo)
         if cls is not None and getattr(cls, "generate", None) is not None:
             docs.update(fields.parse_args_doc(inspect.getdoc(cls.generate)))
         for name, doc in fields.parse_args_doc(inspect.getdoc(GenerationConfig)).items():
             docs.setdefault(name, doc)
         docs = {n: d for n, d in docs.items() if n not in GENERATE_SKIP}
-        return _specs_from_docs(docs, _generation_defaults(repo, revision), pre)
+        return _specs_from_docs(docs, _generation_defaults(repo), pre)
     if option in TOKENIZER_OPTIONS:
         docs = fields.parse_args_doc(inspect.getdoc(transformers.PreTrainedTokenizerBase.__call__))
         docs = {n: d for n, d in docs.items() if n not in TOKENIZER_SKIP}
@@ -188,9 +188,9 @@ def dict_schema(option, repo, revision, value):
     return None
 
 
-def load(task, repo, revision, device, dtype, trust_remote_code, memory=None):
+def load(task, repo, device, dtype, trust_remote_code, memory=None):
     # memory: the diffusers memory options; transformers pipelines don't use them.
-    return pipeline(task, model=hub.model_ref(repo), revision=hub.resolve_revision(repo, revision),
+    return pipeline(task, model=hub.model_ref(repo), revision=hub.resolve_revision(repo),
                     device=device, dtype=DTYPES[dtype],
                     trust_remote_code=trust_remote_code)
 
