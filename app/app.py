@@ -469,6 +469,13 @@ def history():
     return media_files, gr.update(value=others or None, visible=bool(others))
 
 
+def history_view():
+    """history() for the sidebar: a note instead of an empty gallery."""
+    media_files, others = history()
+    return (gr.update(value=media_files, visible=bool(media_files)), others,
+            gr.update(visible=not media_files and not others["visible"]))
+
+
 def run(task, repo, revision, device, dtype, text, image, image2, audio, video, start, end,
         options_json, offload="none", vae_slicing=False, vae_tiling=False, layerwise_fp8=False,
         channels_last=False):
@@ -507,10 +514,12 @@ def build():
         with gr.Sidebar(position="right", open=False) as past:
             gr.Markdown("### Past results\nThe files in the app's temp folder, newest first: results "
                         "and uploads. Deleted after an hour or two, and when the app is updated.")
+            past_empty = gr.Markdown("No results yet.")
             past_media = gr.Gallery(show_label=False, columns=1, height="auto",
-                                    object_fit="contain", interactive=False)
+                                    object_fit="contain", interactive=False, visible=False)
             past_files = gr.File(label="Other files", file_count="multiple", interactive=False,
                                  visible=False)
+            history_btn = gr.Button("History", visible=False)  # API only: the list for scripts
 
         gr.Markdown("# Hugging Face models")
 
@@ -694,10 +703,10 @@ def build():
                       api_name="run", concurrency_id="model", concurrency_limit=1)
         ran.failure(lambda: STATE["status"], None, status, api_name=False, queue=False,
                     show_progress="hidden")  # a failed run returns no status
-        demo.load(history, None, [past_media, past_files], api_name="history", queue=False)
-        for event in (past.expand, ran.success):
-            event(history, None, [past_media, past_files], api_name=False, queue=False,
-                  show_progress="hidden")
+        history_btn.click(history, None, [past_media, past_files], api_name="history", queue=False)
+        for event in (demo.load, past.expand, ran.success):
+            event(history_view, None, [past_media, past_files, past_empty], api_name=False,
+                  queue=False, show_progress="hidden")
     return demo
 
 
