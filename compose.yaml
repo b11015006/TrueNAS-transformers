@@ -5,8 +5,8 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:7860:7860"   # reached only through the TrueNAS-Portal app, at /hf/
-    mem_limit: 12g
-    memswap_limit: 12g
+    mem_limit: 24g
+    memswap_limit: 24g
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
