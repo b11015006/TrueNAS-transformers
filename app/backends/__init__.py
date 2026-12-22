@@ -4,6 +4,8 @@ Each adapter module offers:
   option_specs(task, repo)           option field specs (see fields.py)
   dict_schema(option, repo, value)   key fields of a dict option, or None
   presets(task)                                options sent before any field is touched
+  load_id(task, repo)                what is loaded for the task: tasks that share it switch
+                                     without loading again
   load(task, repo, device, dtype, trust_remote_code) -> pipeline
   run(pipe, task, inputs, opts) -> {"raw", and result kinds: text, label, highlight,
                                      annotated, images, audio, srt}

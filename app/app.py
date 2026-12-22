@@ -25,7 +25,10 @@ import media
 import outputs
 
 LOCK = threading.Lock()
-STATE = {"pipe": None, "key": None, "status": "No model loaded."}
+NOTHING = {"pipe": None, "key": None, "choice": None, "status": "No model loaded."}
+STATE = dict(NOTHING)
+# The diffusers memory options, in the order of the form and the API.
+MEMORY = ("offload", "vae_slicing", "vae_tiling", "layerwise_fp8", "channels_last")
 BOXES = ["text", "image", "image2", "audio", "video"]
 # Input box labels; diffusers calls the text a prompt and the second image a mask.
 DEFAULT_LABELS = {"text": "Text", "image": "Image", "image2": "Second image"}
@@ -60,12 +63,31 @@ def library_of(task, repo):
     return info["library"] if task and task in manifest.candidates(info) else None
 
 
-def sections(task, repo):
-    """Show the input, run and results sections once a model and a task are chosen, the memory
-    options for diffusers only, and hide the previous results."""
+def can_load(task, repo):
+    """For the current choices: the memory options (diffusers only) and whether the button works."""
     library = library_of(task, repo)
-    return (gr.update(visible=library is not None), gr.update(visible=library == "diffusers"),
-            gr.update(visible=False))
+    return gr.update(visible=library == "diffusers"), gr.update(interactive=library is not None)
+
+
+def show(task, repo):
+    """The model block, the button, the sections below and the status, from what is loaded.
+    While a model is loaded its choices are read-only; Task offers what it can switch to."""
+    if not STATE["choice"]:
+        return [pick_model(repo, task), gr.update(choices=models(), interactive=True),
+                *[gr.update(interactive=True)] * (2 + len(MEMORY)),
+                gr.update(value="Load", variant="primary", interactive=library_of(task, repo) is not None),
+                gr.update(visible=False), STATE["status"]]
+    loaded_task, loaded_repo, *settings = STATE["choice"]
+    library, load_id = STATE["key"][:2]
+    tasks = [t for t in manifest.candidates(hub.cached_info(loaded_repo))
+             if backends.get(library).load_id(t, loaded_repo) == load_id]
+    if repo != loaded_repo or task not in tasks:
+        task = loaded_task
+    return [gr.update(choices=tasks, value=task, interactive=len(tasks) > 1),
+            gr.update(choices=models(), value=loaded_repo, interactive=False),
+            *[gr.update(value=v, interactive=False) for v in settings],
+            gr.update(value="Unload", variant="secondary", interactive=True),
+            gr.update(visible=True), STATE["status"]]
 
 
 def vram():
@@ -171,7 +193,7 @@ def collect_groups(groups, values):
 
 
 def _unload():
-    STATE.update(pipe=None, key=None, status="No model loaded.")
+    STATE.update(NOTHING)
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -227,16 +249,9 @@ def download(repo, revision, progress=gr.Progress()):
     return f"Downloaded `{repo}`." + ("" if repo in models() else " This app can't run it.")
 
 
-def _memory(offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last):
-    """The diffusers memory options as a hashable part of the model key."""
-    return (("offload", offload or "none"), ("vae_slicing", bool(vae_slicing)),
-            ("vae_tiling", bool(vae_tiling)), ("layerwise_fp8", bool(layerwise_fp8)),
-            ("channels_last", bool(channels_last)))
-
-
-def _model_key(task, repo, device, dtype, memory=()):
-    """Normalize the choices into (library, task, repo, device, dtype, memory); memory only
-    counts for diffusers models (a change reloads the pipeline)."""
+def _model_key(task, repo, device, dtype, *memory):
+    """(what identifies the loaded model, the task). The task itself only counts if the backend
+    loads something else for it; the memory options only count for diffusers."""
     info = hub.cached_info(repo) if repo else None
     found = manifest.candidates(info)
     if not found:
@@ -252,28 +267,40 @@ def _model_key(task, repo, device, dtype, memory=()):
         dtype = half if device.startswith("cuda") else "float32"
     if device == "cpu" and dtype == "float16":
         dtype = "float32"  # fp16 on CPU is slow or unsupported
-    memory = memory if info["library"] == "diffusers" else ()
-    return info["library"], task, repo, device, dtype, memory
+    library = info["library"]
+    memory = tuple(zip(MEMORY, memory)) if library == "diffusers" else ()
+    return (library, backends.get(library).load_id(task, repo), repo, device, dtype, memory), task
 
 
-def _ensure_loaded(key):
-    """Return the pipeline for key, loading it (and unloading any other) if needed. Hold LOCK."""
+def _ensure_loaded(*choice):
+    """Load the chosen model unless it is the loaded one (any other is unloaded first), and
+    return the task. Hold LOCK."""
+    key, task = _model_key(*choice)
     if STATE["key"] == key:
-        return STATE["pipe"]
-    library, task, repo, device, dtype, memory = key
+        STATE["choice"] = (task, *choice[1:])
+        return task
+    library, load_id, repo, device, dtype, memory = key
     _unload()
     try:
         # Remote code is never run: a repo's own Python would run with the HF token and a
         # writable cache.
-        pipe = backends.get(library).load(task, repo, device, dtype, False,
-                                          memory=dict(memory))
+        pipe = backends.get(library).load(task, repo, device, dtype, False, memory=dict(memory))
     except Exception as e:
         _unload()
-        raise gr.Error(f"Loading {repo} as {task} failed: {type(e).__name__}: {e}")
-    vram = f", {torch.cuda.memory_allocated() / 2**30:.2f} GiB VRAM" if device.startswith("cuda") else ""
-    STATE.update(pipe=pipe, key=key,
-                 status=f"Loaded `{repo}` ({library}) as **{task}** on {device} ({dtype}{vram}).")
-    return pipe
+        raise gr.Error(f"Loading {repo} failed: {type(e).__name__}: {e}")
+    STATE.update(pipe=pipe, key=key, choice=(task, *choice[1:]),
+                 status=f"Loaded `{repo}` ({library}, {load_id}) on {device} ({dtype}).")
+    return task
+
+
+def load_or_unload(button, *choice):
+    """The Load button; it reads Unload while a model is loaded."""
+    with LOCK:
+        if button == "Unload":
+            _unload()
+        else:
+            _ensure_loaded(*choice)
+    return STATE["status"]
 
 
 def history():
@@ -305,13 +332,12 @@ def history_view():
             gr.update(visible=not media_files and not others["visible"]))
 
 
-def run(task, repo, device, dtype, text, image, image2, audio, video, start, end,
-        options_json, offload="none", vae_slicing=False, vae_tiling=False, layerwise_fp8=False,
+def run(task, repo, device, dtype, text, image, image2, audio, video, start, end, options_json,
+        offload="none", vae_slicing=False, vae_tiling=False, layerwise_fp8=False,
         channels_last=False):
-    """Load the picked model if it isn't the loaded one, then run it on the inputs."""
-    memory = _memory(offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last)
-    key = _model_key(task, repo, device, dtype, memory)
-    library, task = key[0], key[1]
+    """Run the model on the inputs. Scripts needn't load it first: it is loaded if it isn't."""
+    choice = (task, repo, device, dtype, offload, vae_slicing, vae_tiling, layerwise_fp8,
+              channels_last)
     try:
         opts = {k: v for k, v in json.loads(options_json or "{}").items() if v is not None}
     except (json.JSONDecodeError, AttributeError) as e:
@@ -319,9 +345,10 @@ def run(task, repo, device, dtype, text, image, image2, audio, video, start, end
     inputs = {"text": text, "image": image, "image2": image2, "audio": audio, "video": video,
               "start": float(start or 0), "end": float(end) if end else None}
     with LOCK:
-        pipe = _ensure_loaded(key)
+        task = _ensure_loaded(*choice)
+        library = STATE["key"][0]
         try:
-            out = backends.get(library).run(pipe, task, inputs, opts)
+            out = backends.get(library).run(STATE["pipe"], task, inputs, opts)
         except Exception as e:
             raise gr.Error(f"{type(e).__name__}: {e}")
         status = STATE["status"]
@@ -364,15 +391,22 @@ def build():
         unload_btn = gr.Button("Unload", visible=False)
         libs_btn = gr.Button("Libraries", visible=False)
         libs_out = gr.JSON(visible=False)
-        # How the model is loaded: changing any of these reloads it on the next Run.
+        with gr.Accordion("Download a model", open=False):
+            with gr.Row(equal_height=True):
+                new_repo = gr.Textbox(label="Hugging Face id", placeholder="org/name", scale=4)
+                new_revision = gr.Textbox(label="Revision", placeholder="default", scale=2)
+                download_btn = gr.Button("Download", scale=1)
+            new_about = gr.Markdown()
+            download_note = gr.Markdown(min_height=60)  # room for the progress bar
+
+        # How the model is loaded; read-only, like Model, until it is unloaded.
         with gr.Accordion("Load settings", open=False):
             with gr.Row():
                 device = gr.Dropdown(["auto", "cuda", "cpu"], value="auto", label="Device", scale=1,
                                      min_width=100)
                 dtype = gr.Dropdown(["default", "float16", "bfloat16", "float32"], value="default",
                                     label="dtype", scale=2, min_width=130)
-            # The diffusers memory guide's single-GPU options; applied when the pipeline
-            # loads, so changing one reloads it on the next Run.
+            # The diffusers memory guide's single-GPU options; applied when the pipeline loads.
             with gr.Column(visible=False) as memory_col:
                 gr.Markdown("Memory (diffusers pipelines)")
                 with gr.Row():
@@ -395,15 +429,10 @@ def build():
                                                 info="UNet memory format; may be faster or "
                                                      "slower.")
 
-        with gr.Accordion("Download a model", open=False):
-            with gr.Row(equal_height=True):
-                new_repo = gr.Textbox(label="Hugging Face id", placeholder="org/name", scale=4)
-                new_revision = gr.Textbox(label="Revision", placeholder="default", scale=2)
-                download_btn = gr.Button("Download", scale=1)
-            new_about = gr.Markdown()
-            download_note = gr.Markdown(min_height=60)  # room for the progress bar
+        load_btn = gr.Button("Load", variant="primary", interactive=False)
+        status = gr.Markdown(STATE["status"], min_height=40)  # room for the progress bar
 
-        # Input, Options and Results appear once a model and a task are chosen.
+        # Input, Options and Results appear while a model is loaded.
         with gr.Column(visible=False) as work:
             # Input: the boxes the task uses.
             gr.Markdown("### Input")
@@ -461,10 +490,8 @@ def build():
                 for comp in comps:
                     comp.change(sync, comps, options, api_name=False)
 
-            # Results: Run comes after all the settings, with the load status under it.
             gr.Markdown("### Results")
             run_btn = gr.Button("Run", variant="primary", size="lg")
-            status = gr.Markdown(STATE["status"])
             # Shown once Run is clicked, hidden again when the task or model changes: the
             # components that suit the task (see manifest.output_kinds), then the raw result.
             with gr.Column(visible=False) as results:
@@ -483,15 +510,20 @@ def build():
                        "srt": out_srt}
         view = [options, specs, text, image, image2, audio_col, video,
                 *[out_by_kind[k] for k in outputs.KINDS]]
-        repo.change(pick_model, [repo, task], task, api_name="model_info")
+        repo.input(pick_model, [repo, task], task, api_name="model_info")  # the user, not show()
         # Both events: a new model may keep the task, and its options and inputs still differ.
         task.change(task_view, [task, repo], view, api_name="task_info")
         repo.change(task_view, [task, repo], view, api_name=False)
-        gr.on([task.change, repo.change], sections, [task, repo], [work, memory_col, results],
-              api_name=False)
-        # The models on disk and the loaded one outlive the page.
-        demo.load(lambda: (gr.update(choices=models()), STATE["status"]), None, [repo, status],
-                  api_name=False)
+        gr.on([task.change, repo.change], lambda: gr.update(visible=False), None, results,
+              api_name=False, queue=False)
+        choice = [task, repo, device, dtype, offload, vae_slicing, vae_tiling, layerwise_fp8,
+                  channels_last]
+        page = [*choice, load_btn, work, status]
+        gr.on([task.change, repo.change], can_load, [task, repo], [memory_col, load_btn],
+              api_name=False, queue=False, show_progress="hidden")
+        demo.load(show, [task, repo], page, api_name=False)
+        loading = load_btn.click(load_or_unload, [load_btn, *choice], status, api_name=False,
+                                 show_progress="full", concurrency_id="model", concurrency_limit=1)
         gr.Timer(3).tick(vram, None, vram_bar, api_name=False, queue=False, show_progress="hidden")
 
         gr.on([new_repo.submit, new_repo.blur, new_revision.blur], about, [new_repo, new_revision],
@@ -509,9 +541,11 @@ def build():
                             offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last],
                       [status, out_json, out_images, out_audio, out_srt,
                        out_text, out_label, out_highlight, out_annotated],
+                      show_progress_on=list(out_by_kind.values()),
                       api_name="run", concurrency_id="model", concurrency_limit=1)
-        ran.failure(lambda: STATE["status"], None, status, api_name=False, queue=False,
-                    show_progress="hidden")  # a failed run returns no status
+        # Both outcomes: a failed load leaves nothing loaded, and returns no status.
+        for event in (loading.success, loading.failure, ran.success, ran.failure):
+            event(show, [task, repo], page, api_name=False, queue=False, show_progress="hidden")
         history_btn.click(history, None, [past_media, past_files], api_name="history", queue=False)
         for event in (demo.load, past.expand, ran.success):
             event(history_view, None, [past_media, past_files, past_empty], api_name=False,

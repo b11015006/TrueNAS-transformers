@@ -188,6 +188,10 @@ def dict_schema(option, repo, value):
     return None
 
 
+def load_id(task, repo):
+    return task  # pipeline() builds a different object for each task
+
+
 def load(task, repo, device, dtype, trust_remote_code, memory=None):
     # memory: the diffusers memory options; transformers pipelines don't use them.
     return pipeline(task, model=hub.model_ref(repo), revision=hub.resolve_revision(repo),

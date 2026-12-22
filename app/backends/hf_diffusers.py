@@ -192,6 +192,10 @@ def _load_modular(repo, device, dtype, offload):
     return pipe, offload
 
 
+def load_id(task, repo):
+    return pipeline_class(task, repo).__name__
+
+
 def load(task, repo, device, dtype, trust_remote_code, memory=None):
     """Load the pipeline and apply the memory options of the diffusers memory guide, in its
     order: layerwise casting and channels_last on the denoiser, VAE slicing and tiling, then

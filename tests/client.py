@@ -245,6 +245,8 @@ check("diffusers text-to-image", "diffusers" in status and out[0].get("seed") ==
 first = image_bytes(out[1])
 _, *out = run("text-to-image", SD, text="a red square", options=opts)
 check("same seed, same image", image_bytes(out[1]) == first)
+ids = [hf_diffusers.load_id(t, SD) for t in ("text-to-image", "image-to-image")]
+check("a task with its own class loads again", len(set(ids)) == 2, ids)
 _, *out = run("text-to-image", SD, text="a red square", options=json.dumps({"num_inference_steps": 2}))
 past, others = client.predict(api_name="/history")
 captions = [p["caption"] for p in past]
@@ -255,7 +257,7 @@ check("past results list the SRT and audio files", any(".srt" in str(f) for f in
       and any(".wav" in str(f) for f in others["value"]), others)
 check("no seed: a random one is reported", isinstance(out[0].get("seed"), int), out[0])
 status, *out = run("image-to-image", SD, text="a red square", image=handle_file(str(img)), options=opts)
-check("diffusers image-to-image", "image-to-image" in status
+check("diffusers image-to-image", "StableDiffusionImg2ImgPipeline" in status
       and out[0].get("pipeline") == "StableDiffusionImg2ImgPipeline", out[0])
 mask = media / "mask.png"
 Image.new("L", (224, 224), 255).save(mask)

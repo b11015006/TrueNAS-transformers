@@ -52,9 +52,12 @@ API for scripts.
   SRT and other files are a download list. Uploads are in that folder too, so they are listed.
   Nothing is stored beyond that: Gradio deletes the files after an hour or two, and replacing
   the container (an update) clears them.
-- **One model at a time, loaded on Run.** Run loads the picked model if it isn't the
-  loaded one, unloading the previous model, and keeps it for later runs. Runs share one
-  queue, so jobs never overlap on the GPU.
+- **One model at a time: Load, then run.** Load puts the chosen model in memory. The input
+  appears, the button becomes Unload, and the model and its load settings are read-only until
+  then. Task offers what the loaded pipeline can switch to: FLUX 3 and Qwen-Image 2.1 both
+  generate and edit, Stable Diffusion needs another Load for each. A model stays loaded when the
+  page closes, and every page shows it. Scripts can call `/run` directly: it loads the model if
+  needed, unloading any other. Runs share one queue, so jobs never overlap on the GPU.
 - **Local pipelines.** A folder in `$HF_HOME/local/<name>` with a `model_index.json` or
   `config.json` is listed as `local:<name>` and loaded by path (a colon never appears in a Hub
   repo id). Assemble one from relative symlinks into `hub/` snapshots, and keep shared parts in
