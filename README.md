@@ -126,7 +126,7 @@ image), image-to-image and inpainting.
 To try the UI locally:
 
 ```bash
-docker run --rm -p 127.0.0.1:7860:7860 -v ~/hf-test/hub:/hf/hub:ro truenas-transformers:local
+docker run --rm -p 127.0.0.1:10001:80 -v ~/hf-test/hub:/hf/hub:ro truenas-transformers:local
 ```
 
 ## API
@@ -148,7 +148,7 @@ status, task, raw, images, audio, srt, text, label, highlight, annotated = c.pre
     None, None, None, handle_file("talk.mkv"), None, 0, 0, opts, api_name="/run")
 ```
 
-On the NAS itself, `http://127.0.0.1:7860` needs neither.
+On the NAS itself, `http://127.0.0.1:10001` needs neither.
 
 `/run` takes task (`None` to detect it), repo id, revision, device and dtype, then
 text, image, second image, audio file, video file, audio start, audio end (0 = to the
@@ -193,8 +193,8 @@ Use the `services` section of the output. After a verified migration, set
    requests one NVIDIA device. ComfyUI shares the GPU and nothing coordinates VRAM
    between the two apps, so unload a large model (`/unload`) before a big render.
 3. In Apps → Discover Apps → Install via YAML, name the app `transformers` and
-   paste the rendered services. The port is published on `127.0.0.1:7860` only.
+   paste the rendered services. The port is published on `127.0.0.1:10001` only.
 4. Add the app to the portal: in TrueNAS-Portal's Caddyfile, `redir /hf /hf/` and a
-   `handle_path /hf/* { reverse_proxy 127.0.0.1:7860 }` block above the gallery,
+   `handle_path /hf/* { reverse_proxy 127.0.0.1:10001 }` block above the gallery,
    plus a link in `site/index.html`. Upload both files and redeploy `portal`.
    The app gets `GRADIO_ROOT_PATH=/hf` from Compose, so its URLs fit the path.

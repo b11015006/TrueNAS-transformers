@@ -34,7 +34,7 @@ ENV HOME=/home/app \
     HF_HUB_DISABLE_TELEMETRY=1 \
     GRADIO_ANALYTICS_ENABLED=False \
     GRADIO_SERVER_NAME=0.0.0.0 \
-    GRADIO_SERVER_PORT=7860 \
+    GRADIO_SERVER_PORT=80 \
     GRADIO_TEMP_DIR=/tmp/gradio \
     OMP_NUM_THREADS=4 \
     PYTHONUNBUFFERED=1 \
@@ -42,9 +42,9 @@ ENV HOME=/home/app \
 
 USER 568:568
 WORKDIR /opt/app
-EXPOSE 7860
+EXPOSE 80
 
 HEALTHCHECK --interval=20s --timeout=5s --start-period=60s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/', timeout=3).close()"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1/', timeout=3).close()"
 
 ENTRYPOINT ["python", "/opt/app/app.py"]

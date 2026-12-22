@@ -44,7 +44,7 @@ done
 [ "$state" = healthy ] || { docker logs "$NAME" | tail -40; echo "not healthy"; exit 1; }
 
 echo "== API checks"
-if ! docker exec "$NAME" python /tests/client.py http://127.0.0.1:7860 /media; then
+if ! docker exec "$NAME" python /tests/client.py http://127.0.0.1 /media; then
   docker logs "$NAME" 2>&1 | tail -40
   exit 1
 fi
