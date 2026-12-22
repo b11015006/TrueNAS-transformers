@@ -55,6 +55,11 @@ API for scripts.
   draw boxes or masks on the input image, ASR shows the transcript and an SRT file,
   generation tasks show text, depth estimation shows images and text-to-audio plays
   audio (see `app/outputs.py`). The raw result is always under "Raw result".
+- **Past results** are in the sidebar on the right: every file in Gradio's temp folder
+  (`/tmp/gradio`), newest first. Images and videos are labelled `<hash id>/<file name>`; audio,
+  SRT and other files are a download list. Uploads are in that folder too, so they are listed.
+  Nothing is stored beyond that: Gradio deletes the files after an hour or two, and replacing
+  the container (an update) clears them.
 - **One model at a time, loaded on Run.** Run loads the picked model if it isn't the
   loaded one, unloading the previous model, and keeps it for later runs. Runs share one
   queue, so jobs never overlap on the GPU.

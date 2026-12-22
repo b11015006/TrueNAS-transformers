@@ -3,13 +3,16 @@
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from gradio_client import Client, handle_file
 from PIL import Image
 
 url, media = sys.argv[1], Path(sys.argv[2])
-client = Client(url, verbose=False)
+# This runs in the app's container: keep the client's downloads out of Gradio's temp folder,
+# which the app lists as past results.
+client = Client(url, verbose=False, download_files=tempfile.mkdtemp())
 failures = []
 
 
@@ -240,6 +243,13 @@ first = image_bytes(out[1])
 _, *out = run("text-to-image", SD, text="a red square", options=opts)
 check("same seed, same image", image_bytes(out[1]) == first)
 _, *out = run("text-to-image", SD, text="a red square", options=json.dumps({"num_inference_steps": 2}))
+past, others = client.predict(api_name="/history")
+captions = [p["caption"] for p in past]
+check("past results: newest first, by hash id", image_bytes(past) == image_bytes(out[1])
+      and image_bytes(past[1:]) == first and len(set(captions)) == len(captions)
+      and re.fullmatch(r"[0-9a-f]{12}/image\.webp", captions[0]), captions)
+check("past results list the SRT and audio files", any(".srt" in str(f) for f in others["value"])
+      and any(".wav" in str(f) for f in others["value"]), others)
 check("no seed: a random one is reported", isinstance(out[0].get("seed"), int), out[0])
 status, *out = run("image-to-image", SD, text="a red square", image=handle_file(str(img)), options=opts)
 check("diffusers image-to-image", "image-to-image" in status
@@ -249,6 +259,8 @@ Image.new("L", (224, 224), 255).save(mask)
 status, *out = run("inpainting", SD, text="a red square", image=handle_file(str(img)),
                    image2=handle_file(str(mask)), options=opts)
 check("diffusers inpainting", out[0].get("pipeline") == "StableDiffusionInpaintPipeline" and out[1], out[0])
+check("past results include uploads", any(p["caption"].endswith("/mask.png")
+                                          for p in client.predict(api_name="/history")[0]))
 check("diffusers imported once needed", client.predict(api_name="/libraries") == ["diffusers", "transformers"],
       client.predict(api_name="/libraries"))
 print(client.predict(api_name="/unload"))

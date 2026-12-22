@@ -8,11 +8,14 @@ the GPU. The app is offline: models must already be in the HF cache.
 
 import gc
 import json
+import mimetypes
 import os
 import threading
+from pathlib import Path
 
 import gradio as gr
 import torch
+from gradio.utils import get_upload_folder
 
 import backends
 import fields
@@ -444,6 +447,28 @@ def _ensure_loaded(key):
     return pipe
 
 
+def history():
+    """Everything in Gradio's temp folder, newest first: images and videos for the gallery,
+    captioned <hash id>/<file name>, and the other files (audio, SRT, ...) as a list."""
+    files = []
+    for path in Path(get_upload_folder()).rglob("*"):
+        try:
+            stat = path.stat()
+            # Skip empty files, and hidden ones: Gradio's copies in progress start with "."
+            if path.is_file() and stat.st_size and not path.name.startswith("."):
+                files.append((stat.st_mtime, path))
+        except OSError:
+            pass  # deleted by Gradio's cleanup meanwhile
+    media_files, others = [], []
+    for _, path in sorted(files, reverse=True):
+        kind = mimetypes.guess_type(path.name)[0] or ""
+        if kind.startswith(("image/", "video/")) and kind != "image/svg+xml":
+            media_files.append((str(path), f"{path.parent.name[:12]}/{path.name}"))
+        else:
+            others.append(str(path))
+    return media_files, gr.update(value=others or None, visible=bool(others))
+
+
 def run(task, repo, revision, device, dtype, text, image, image2, audio, video, start, end,
         options_json, offload="none", vae_slicing=False, vae_tiling=False, layerwise_fp8=False,
         channels_last=False):
@@ -478,6 +503,15 @@ def run(task, repo, revision, device, dtype, text, image, image2, audio, video, 
 
 def build():
     with gr.Blocks(title="Hugging Face models", delete_cache=(3600, 3600)) as demo:
+        # Everyone who opens the app sees the same files, from any tab, also closed ones.
+        with gr.Sidebar(position="right", open=False) as past:
+            gr.Markdown("### Past results\nThe files in the app's temp folder, newest first: results "
+                        "and uploads. Deleted after an hour or two, and when the app is updated.")
+            past_media = gr.Gallery(show_label=False, columns=1, height="auto",
+                                    object_fit="contain", interactive=False)
+            past_files = gr.File(label="Other files", file_count="multiple", interactive=False,
+                                 visible=False)
+
         gr.Markdown("# Hugging Face models")
 
         gr.Markdown("### Model")
@@ -650,14 +684,20 @@ def build():
         run_btn.click(lambda: gr.update(visible=True), None, results, api_name=False, queue=False)
         for event in (task.change, repo.change):
             event(lambda: gr.update(visible=False), None, results, api_name=False, queue=False)
-        run_btn.click(run, [task, repo, revision, device, dtype,
+        ran = run_btn.click(run, [task, repo, revision, device, dtype,
                             text, image, image2, audio, video, start, end, options,
                             offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last],
                       [status, task, out_json, out_images, out_audio, out_srt,
                        out_text, out_label, out_highlight, out_annotated],
-                      api_name="run", concurrency_id="model", concurrency_limit=1) \
-            .failure(lambda: STATE["status"], None, status, api_name=False, queue=False,
-                     show_progress="hidden")  # a failed run returns no status
+                      # Not on Task, which is an output only because a run may correct it.
+                      show_progress_on=[status, *out_by_kind.values()],
+                      api_name="run", concurrency_id="model", concurrency_limit=1)
+        ran.failure(lambda: STATE["status"], None, status, api_name=False, queue=False,
+                    show_progress="hidden")  # a failed run returns no status
+        demo.load(history, None, [past_media, past_files], api_name="history", queue=False)
+        for event in (past.expand, ran.success):
+            event(history, None, [past_media, past_files], api_name=False, queue=False,
+                  show_progress="hidden")
     return demo
 
 
