@@ -124,7 +124,7 @@ def load(task, repo, revision, device, dtype, trust_remote_code, memory=None):
     .to(device). Offloading applies on CUDA only."""
     memory = memory or {}
     cls = pipeline_class(task, repo, revision)
-    pipe = cls.from_pretrained(repo, revision=hub.resolve_revision(repo, revision),
+    pipe = cls.from_pretrained(hub.model_ref(repo), revision=hub.resolve_revision(repo, revision),
                                dtype=DTYPES[dtype],
                                local_files_only=True)
     pipe.set_progress_bar_config(disable=True)

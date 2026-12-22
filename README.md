@@ -58,6 +58,12 @@ API for scripts.
 - **One model at a time, loaded on Run.** Run loads the picked model if it isn't the
   loaded one, unloading the previous model, and keeps it for later runs. Runs share one
   queue, so jobs never overlap on the GPU.
+- **Local pipelines.** A folder in `$HF_HOME/local/<name>` with a `model_index.json` or
+  `config.json` is listed as `local:<name>` and loaded by path (a colon never appears in a Hub
+  repo id). Assemble one from relative symlinks into `hub/` snapshots, and keep shared parts in
+  `local/_components/` (folders starting with `_` or `.` aren't listed). A pre-quantized
+  component saved with `save_pretrained` carries its own `quantization_config`, so it loads
+  quantized with no extra setting; `bitsandbytes` is in the image for that.
 - **Memory options for diffusers pipelines** (Input → Memory), from diffusers'
   [memory guide](https://huggingface.co/docs/diffusers/optimization/memory) for one GPU:
   offloading (`enable_model_cpu_offload`, `enable_sequential_cpu_offload` or

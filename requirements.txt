@@ -5,3 +5,4 @@ gradio==6.34.0
 av==19.1.0
 sentencepiece
 protobuf
+bitsandbytes==0.49.2

@@ -16,7 +16,6 @@ from pathlib import Path
 
 import torch
 import transformers
-from huggingface_hub import try_to_load_from_cache
 from transformers import GenerationConfig, pipeline
 from transformers.pipelines import SUPPORTED_TASKS
 
@@ -134,9 +133,8 @@ def _model_class(repo, revision):
 
 
 def _generation_defaults(repo, revision):
-    path = try_to_load_from_cache(repo, "generation_config.json",
-                                  revision=hub.resolve_revision(repo, revision))
-    if not isinstance(path, str):
+    path = hub.cached_file(repo, "generation_config.json", revision)
+    if path is None:
         return {}
     with open(path, encoding="utf-8") as f:
         return json.load(f)
@@ -192,7 +190,7 @@ def dict_schema(option, repo, revision, value):
 
 def load(task, repo, revision, device, dtype, trust_remote_code, memory=None):
     # memory: the diffusers memory options; transformers pipelines don't use them.
-    return pipeline(task, model=repo, revision=hub.resolve_revision(repo, revision),
+    return pipeline(task, model=hub.model_ref(repo), revision=hub.resolve_revision(repo, revision),
                     device=device, dtype=DTYPES[dtype],
                     trust_remote_code=trust_remote_code)
 

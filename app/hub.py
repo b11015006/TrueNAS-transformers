@@ -18,13 +18,61 @@ from huggingface_hub import constants, get_token, try_to_load_from_cache
 HUB = os.environ.get("HUB_METADATA_URL", "https://huggingface.co").rstrip("/")
 
 
+# Local pipelines: folders in $HF_HOME/local/<name> (for example one assembled from symlinks into
+# the cache, or holding a pre-quantized component), picked as "local:<name>". A colon never
+# appears in a Hub repo id, so these can't collide with one. Folders starting with "_" or "."
+# (shared components) are not listed.
+LOCAL_PREFIX = "local:"
+LOCAL_DIR = os.path.join(constants.HF_HOME, "local")
+
+
+def is_local(repo):
+    return (repo or "").strip().startswith(LOCAL_PREFIX)
+
+
+def local_path(repo):
+    """The folder of a local:<name> id, or None if it isn't one (or the name is unsafe)."""
+    if not is_local(repo):
+        return None
+    name = repo.strip()[len(LOCAL_PREFIX):].strip()
+    if not name or "/" in name or "\\" in name or name.startswith((".", "_")):
+        return None
+    return os.path.join(LOCAL_DIR, name)
+
+
+def local_repos():
+    """local:<name> ids of the local folders that hold a model_index.json or config.json."""
+    try:
+        names = sorted(os.listdir(LOCAL_DIR))
+    except OSError:
+        return []
+    return [LOCAL_PREFIX + n for n in names if not n.startswith((".", "_"))
+            and any(os.path.isfile(os.path.join(LOCAL_DIR, n, f))
+                    for f in ("model_index.json", "config.json"))]
+
+
+def model_ref(repo):
+    """What from_pretrained / pipeline() takes: the folder for a local id, else the repo id."""
+    return local_path(repo) or repo
+
+
+def cached_file(repo, filename, revision=None):
+    """Path of a file of a cached repo or local folder, or None if it isn't there."""
+    if is_local(repo):
+        path = local_path(repo)
+        path = path and os.path.join(path, filename)
+        return path if path and os.path.isfile(path) else None
+    path = try_to_load_from_cache(repo, filename, revision=resolve_revision(repo, revision))
+    return path if isinstance(path, str) else None
+
+
 def resolve_revision(repo, revision=None):
     """The revision to read a cached repo at: the one given, else refs/main, else the
     newest snapshot. A cache copied without its refs/ folders has snapshots but no
     refs/main, and every lookup at the default revision then misses although the files
     are there; offline, a snapshot's commit hash finds them."""
     revision = (revision or "").strip() or None
-    if revision or not repo:
+    if revision or not repo or is_local(repo):
         return revision
     root = os.path.join(constants.HF_HUB_CACHE, "models--" + repo.strip().replace("/", "--"))
     if os.path.isfile(os.path.join(root, "refs", "main")):
@@ -38,7 +86,10 @@ def resolve_revision(repo, revision=None):
 
 
 def is_downloaded(repo):
-    """True if the cache holds any snapshot of the repo, usable by this app or not."""
+    """True if the cache holds any snapshot of the repo, usable by this app or not (or the
+    local folder exists)."""
+    if is_local(repo):
+        return bool(local_path(repo)) and os.path.isdir(local_path(repo))
     snaps = os.path.join(constants.HF_HUB_CACHE, "models--" + repo.strip().replace("/", "--"),
                          "snapshots")
     try:
@@ -48,8 +99,8 @@ def is_downloaded(repo):
 
 
 def _cached_json(repo, filename, revision=None):
-    path = try_to_load_from_cache(repo, filename, revision=resolve_revision(repo, revision))
-    if not isinstance(path, str):
+    path = cached_file(repo, filename, revision)
+    if path is None:
         return None
     with open(path, encoding="utf-8") as f:
         return json.load(f)

@@ -103,7 +103,8 @@ def cached_repos(task=None):
         from huggingface_hub import scan_cache_dir
         repos = sorted(r.repo_id for r in scan_cache_dir().repos if r.repo_type == "model")
     except Exception:
-        return []
+        repos = []
+    repos += hub.local_repos()  # local:<name> folders in $HF_HOME/local
     if task:
         repos = [r for r in repos if task in (local_tasks(r) or [])]
     return repos
@@ -247,6 +248,10 @@ def repo_info(repo, revision, task=None):
     if not repo:
         return gr.update(interactive=True), HINT
     info = local_info(repo, revision)
+    if info is None and hub.is_local(repo):
+        return gr.update(interactive=True), (
+            f"`{repo}`: no such folder in $HF_HOME/local, or it has no model_index.json or "
+            "config.json.")
     if info is not None:
         found = manifest.candidates(info)
         what = _describe(info)
