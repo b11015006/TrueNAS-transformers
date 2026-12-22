@@ -24,6 +24,9 @@ HUB = os.environ.get("HUB_METADATA_URL", "https://huggingface.co").rstrip("/")
 # (shared components) are not listed.
 LOCAL_PREFIX = "local:"
 LOCAL_DIR = os.path.join(constants.HF_HOME, "local")
+# A diffusers modular pipeline's index. Only read for local folders: a Hub repo's modular index
+# may name components in other repos.
+MODULAR_INDEX = "modular_model_index.json"
 
 
 def is_local(repo):
@@ -41,14 +44,15 @@ def local_path(repo):
 
 
 def local_repos():
-    """local:<name> ids of the local folders that hold a model_index.json or config.json."""
+    """local:<name> ids of the local folders that hold a model_index.json,
+    modular_model_index.json or config.json."""
     try:
         names = sorted(os.listdir(LOCAL_DIR))
     except OSError:
         return []
     return [LOCAL_PREFIX + n for n in names if not n.startswith((".", "_"))
             and any(os.path.isfile(os.path.join(LOCAL_DIR, n, f))
-                    for f in ("model_index.json", "config.json"))]
+                    for f in ("model_index.json", MODULAR_INDEX, "config.json"))]
 
 
 def model_ref(repo):
@@ -114,11 +118,16 @@ def cached_config(repo, revision=None):
 def cached_info(repo, revision=None):
     """What a cached repo is, or None if neither file is cached:
     {"library": "diffusers", "class_name"} from model_index.json (checked first: a
-    diffusers repo keeps its parts' config.json files in subfolders), or
+    diffusers repo keeps its parts' config.json files in subfolders), or for a local folder
+    from modular_model_index.json (then with "blocks", its pipeline blocks class), or
     {"library": "transformers", "architectures", "model_type", "auto_map"} from config.json."""
     index = _cached_json(repo, "model_index.json", revision)
     if index is not None:
         return {"library": "diffusers", "class_name": index.get("_class_name")}
+    index = _cached_json(repo, MODULAR_INDEX) if is_local(repo) else None
+    if index is not None:
+        return {"library": "diffusers", "class_name": index.get("_class_name"),
+                "blocks": index.get("_blocks_class_name")}
     config = cached_config(repo, revision)
     if config is not None:
         return {"library": "transformers", "architectures": config.get("architectures") or [],

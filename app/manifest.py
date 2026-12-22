@@ -51,6 +51,10 @@ TRANSFORMERS_OUTPUTS = {
     "any-to-any": {"text"},
     "table-question-answering": {"text"},
 }
+# Tasks of diffusers modular pipelines, which the AutoPipeline mappings don't list.
+MODULAR_TASKS = {
+    "Flux3DistilledModularPipeline": ["text-to-image", "image-to-image"],
+}
 DIFFUSERS_OUTPUTS = {"text-to-audio": {"audio"}}  # every other diffusers task: images/frames
 
 
@@ -109,6 +113,7 @@ def candidates(info, hub_tag=None):
         fams = [f for f, by_task in lib["families"].items() if name in by_task.values()]
         found = [t for f in fams for t, c in lib["families"][f].items() if c == name]
         found += [t for f in fams for t in lib["families"][f]]
+        found += [t for t in MODULAR_TASKS.get(name, []) if t in lib["tasks"]]
     for t in found:
         if t not in out:
             out.append(t)

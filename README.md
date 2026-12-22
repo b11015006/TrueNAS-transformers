@@ -64,6 +64,19 @@ API for scripts.
   `local/_components/` (folders starting with `_` or `.` aren't listed). A pre-quantized
   component saved with `save_pretrained` carries its own `quantization_config`, so it loads
   quantized with no extra setting; `bitsandbytes` is in the image for that.
+- **Modular pipelines, local folders only.** diffusers has FLUX 3 only as a modular pipeline
+  (`modular_model_index.json`). A local folder with that index and its component folders loads
+  the same way; components present in the folder are used instead of the Hub repos the index
+  names. The 9B prompt upsampler is left out unless the folder has a `prompt_upsampler/`, so
+  write full scene captions: short prompts give generic images. Only model offloading applies.
+  The default dtype is bfloat16: FLUX 3 gives black images in float16. When quantizing a
+  FLUX 3 transformer, keep `x_embedders`, `context_embedder`, the timestep embedders,
+  `norm_out` and `proj_out` unquantized: diffusers reads the compute dtype from them.
+  New pipeline classes need their tasks in `MODULAR_TASKS` (`app/manifest.py`).
+- **bfloat16 on older GPUs.** Without native bfloat16 (2080 Ti), PyTorch's memory-efficient
+  attention doesn't take it, so diffusers runs do just the attention in float32. NF4 parts are
+  faster there with `"bnb_4bit_compute_dtype": "float32"` in their `config.json` (FLUX 3 at
+  1024x1024: 70 s instead of 97 s).
 - **Memory options for diffusers pipelines** (Model → Load settings), from diffusers'
   [memory guide](https://huggingface.co/docs/diffusers/optimization/memory) for one GPU:
   offloading (`enable_model_cpu_offload`, `enable_sequential_cpu_offload` or

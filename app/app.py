@@ -32,7 +32,7 @@ BOX_LABELS = {"diffusers": {"text": "Prompt", "image2": "Mask (white = repaint)"
 HINT = ("Pick a task to filter the cached models, or type any Hub repo id and press Enter "
         "to look it up; put it in quotes (\"org/name\") to look up exactly that id when a cached "
         "model's name starts the same. Choosing a model sets the task. Run loads the model and keeps it for "
-        "later runs. dtype `default` is float16 on CUDA, float32 on CPU.")
+        "later runs. dtype `default` is float16 on CUDA (bfloat16 for modular pipelines), float32 on CPU.")
 NONE = ("— none —", "")
 
 
@@ -255,8 +255,8 @@ def repo_info(repo, revision, task=None):
     info = local_info(repo, revision)
     if info is None and hub.is_local(repo):
         return gr.update(interactive=True), (
-            f"`{repo}`: no such folder in $HF_HOME/local, or it has no model_index.json or "
-            "config.json.")
+            f"`{repo}`: no such folder in $HF_HOME/local, or it has no model_index.json, "
+            "modular_model_index.json or config.json.")
     if info is not None:
         found = manifest.candidates(info)
         what = _describe(info)
@@ -415,7 +415,9 @@ def _model_key(task, repo, revision, device, dtype, memory=()):
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     if dtype == "default":
-        dtype = "float16" if device.startswith("cuda") else "float32"
+        # FLUX 3, the modular pipeline here, overflows in float16 (black images).
+        half = "bfloat16" if info.get("blocks") else "float16"
+        dtype = half if device.startswith("cuda") else "float32"
     if device == "cpu" and dtype == "float16":
         dtype = "float32"  # fp16 on CPU is slow or unsupported
     memory = memory if info["library"] == "diffusers" else ()
