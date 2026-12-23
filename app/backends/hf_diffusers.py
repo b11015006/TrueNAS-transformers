@@ -237,10 +237,14 @@ def load(task, repo, device, dtype, memory=None):
         offload = "none"
     else:
         cls = pipeline_class(task, repo)
+        # Into RAM first: 4-bit parts would otherwise all go to the GPU at once, before
+        # offloading is on. Offloading and .to() need the map cleared.
         pipe = cls.from_pretrained(hub.model_ref(repo),
                                    revision=hub.resolve_revision(repo),
                                    dtype=DTYPES[dtype],
+                                   device_map="cpu",
                                    local_files_only=True)
+        pipe.reset_device_map()
         placed = False
 
     pipe.set_progress_bar_config(disable=True)
