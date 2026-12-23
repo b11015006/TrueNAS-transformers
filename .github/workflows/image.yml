@@ -25,8 +25,8 @@ jobs:
       - name: Check Compose and build
         run: |
           df -h /
-          docker compose config -q
-          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA" .
+          docker compose -f docker/compose.yaml config -q
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -f docker/Dockerfile -t "$IMAGE:$GITHUB_SHA" .
           df -h /
       - name: Download the small public test models
         run: |

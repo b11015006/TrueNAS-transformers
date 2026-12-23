@@ -3,13 +3,14 @@ read from the installed transformers and diffusers.
 
 The running app reads this file instead of importing either library, so the model
 picker needs only huggingface_hub; a library is imported once a model needs it.
-Usage: python build_manifest.py <out.json>
+Usage: python -m app.build_manifest
 """
 
 import json
-import sys
 
 from transformers.pipelines import SUPPORTED_TASKS
+
+from .manifest import PATH
 
 # RL-only, no file input to give it.
 HIDDEN = {"decision"}
@@ -74,7 +75,7 @@ if __name__ == "__main__":
                              "diffusers": diffusers.__version__},
                 "transformers": transformers_part(), "diffusers": diffusers_part()}
 
-    with open(sys.argv[1], "w", encoding="utf-8") as f:
+    with open(PATH, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1, sort_keys=True)
 
     print(f"manifest: {len(manifest['transformers']['tasks'])} transformers tasks, "

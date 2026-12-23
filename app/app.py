@@ -17,12 +17,8 @@ import gradio as gr
 import torch
 from gradio.utils import get_upload_folder
 
-import backends
-import fields
-import hub
-import manifest
-import outputs
-from worker import Worker, WorkerError
+from . import backends, fields, hub, manifest, outputs
+from .worker import Worker, WorkerError
 
 LOCK = threading.Lock()
 NOTHING = {"worker": None, "key": None, "choice": None, "status": "No model loaded."}
@@ -650,7 +646,7 @@ def build():
     return demo
 
 
-if __name__ == "__main__":
+def main():
     build().queue(max_size=16).launch(
         max_file_size="4gb",
         show_error=True,

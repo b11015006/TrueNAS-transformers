@@ -14,8 +14,7 @@ import traceback
 
 import torch
 
-import backends
-import media
+from . import backends, media
 
 STOP_TIMEOUT = 15  # seconds to exit by itself before it is killed
 

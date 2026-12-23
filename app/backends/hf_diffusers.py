@@ -24,10 +24,7 @@ from pathlib import Path
 import diffusers
 import torch
 
-import fields
-import hub
-import manifest
-import media
+from .. import fields, hub, manifest, media
 
 OUT_DIR = Path(os.environ.get("GRADIO_TEMP_DIR", tempfile.gettempdir())) / "outputs"
 DTYPES = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}

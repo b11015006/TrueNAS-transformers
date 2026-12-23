@@ -47,11 +47,8 @@ check("task_info starts from the presets", set(json.loads(info[0])) == {"return_
       info[0][:60])
 
 # Output converters, on result shapes of tasks without a cached test model.
-sys.path.insert(0, "/opt/app")
-import fields  # noqa: E402
-import manifest  # noqa: E402
-import outputs  # noqa: E402
-from backends import hf_transformers as hf  # noqa: E402
+from app import fields, manifest, outputs  # noqa: E402
+from app.backends import hf_transformers as hf  # noqa: E402
 ents = [{"entity_group": "PER", "start": 0, "end": 5, "word": "Alice", "score": 0.99}]
 check("highlight converter", outputs.highlight(ents, "Alice met Bob")["entities"][0]["entity"] == "PER")
 pic = Image.new("RGB", (64, 64))
@@ -66,7 +63,7 @@ check("chat text converter", outputs.text(gen) == "yo")
 check("embeddings show only raw JSON", manifest.output_kinds("transformers", "feature-extraction") == set())
 
 # Dict options become their own blocks, with keys from the chosen model.
-import app as webapp  # noqa: E402
+from app import app as webapp  # noqa: E402
 asr_preset = hf.PRESETS["automatic-speech-recognition"]["generate_kwargs"]
 gen = hf.dict_schema("generate_kwargs", "openai/whisper-tiny", asr_preset)
 names = {s["name"] for s in gen}
@@ -119,7 +116,7 @@ task = client.predict("openai/whisper-tiny", "text-to-image", api_name="/model_i
 check("unfitting task is replaced", task["value"] == "automatic-speech-recognition", task["value"])
 
 # The line before a download: Hub metadata only, no weights. Needs internet.
-import hub  # noqa: E402
+from app import hub  # noqa: E402
 note = hub.about("openai/clip-vit-base-patch32")
 if "Could not look up" in note:
     print("skip Hub lookup (no internet):", note)
@@ -215,7 +212,7 @@ info = client.predict("inpainting", SD, api_name="/task_info")
 check("inpainting shows image and mask", info[3].get("visible") and info[4].get("visible")
       and info[4].get("label", "").startswith("Mask"), info[4])
 # A prompt with commas through the generated fields (JSON-kind field, plain text).
-from backends import hf_diffusers  # noqa: E402
+from app.backends import hf_diffusers  # noqa: E402
 sd_specs = hf_diffusers.option_specs("text-to-image", SD)
 raw = [fields.display(s) for s in sd_specs]
 # One class for both jobs takes its image only for editing (the hidden box may still hold one).

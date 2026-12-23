@@ -11,7 +11,7 @@ through the API.
   model again.
 - **Tasks and options come from the libraries**, collected into `manifest.json` during the
   image build. The app reads internal task maps, so both libraries are pinned exactly in
-  [requirements.txt](requirements.txt): upgrade them together and run the smoke test.
+  [pyproject.toml](pyproject.toml): upgrade them together and run the smoke test.
 - **Offline by default.** Only the Download action fetches models. `trust_remote_code` is
   always off, because a repo's own code would run with the HF token and a writable cache.
 - **Results are temporary.** Past results are the files in Gradio's temp folder. Gradio
@@ -39,7 +39,7 @@ A folder `$HF_HOME/local/<name>` with a `model_index.json`, `modular_model_index
 On Linux or WSL. The test runs on CPU with small models.
 
 ```bash
-docker build -t truenas-transformers:local .
+docker build -f docker/Dockerfile -t truenas-transformers:local .
 # One-time test cache:
 mkdir -p ~/hf-test && docker run --rm -e HF_HOME=/hf -v ~/hf-test:/hf \
   ghcr.io/astral-sh/uv:0.9.30-python3.12-bookworm-slim uv run --with huggingface_hub python -c '
@@ -78,7 +78,7 @@ result = c.predict(
     0, 0, opts, api_name="/run")     # start, end (0 = to the end), options
 ```
 
-On the NAS itself, the port published in [compose.yaml](compose.yaml) needs no login or
+On the NAS itself, the port published in [compose.yaml](docker/compose.yaml) needs no login or
 certificate.
 
 ## Publish a release
@@ -100,7 +100,7 @@ The app runs as a custom app from the published image, behind the login of
 
    ```bash
    export JUPITER=/mnt/<pool>/Jupiter
-   docker compose config --no-normalize
+   docker compose -f docker/compose.yaml config --no-normalize
    ```
 
 4. In Apps → Discover Apps → Install via YAML, name the app `transformers` and paste the

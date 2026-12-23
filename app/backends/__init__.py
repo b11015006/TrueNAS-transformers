@@ -14,11 +14,11 @@ Each adapter module offers:
 import importlib
 import sys
 
-MODULES = {"transformers": "backends.hf_transformers", "diffusers": "backends.hf_diffusers"}
+MODULES = {"transformers": ".hf_transformers", "diffusers": ".hf_diffusers"}
 
 
 def get(library):
-    return importlib.import_module(MODULES[library])
+    return importlib.import_module(MODULES[library], __name__)
 
 
 def imported_libraries():

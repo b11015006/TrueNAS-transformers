@@ -9,6 +9,8 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+PATH = Path(__file__).with_name("manifest.json")
+
 # transformers: which input boxes a task uses. A bare name is passed positionally;
 # "kw=box" passes that box as keyword kw. Boxes: text, image, image2, audio, video.
 # Tasks missing here use their SUPPORTED_TASKS "type".
@@ -63,7 +65,7 @@ DIFFUSERS_OUTPUTS = {"text-to-audio": {"audio"}}  # every other diffusers task: 
 
 @lru_cache
 def data():
-    with open(Path(__file__).with_name("manifest.json"), encoding="utf-8") as f:
+    with open(PATH, encoding="utf-8") as f:
         return json.load(f)
 
 

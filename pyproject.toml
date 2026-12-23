@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "truenas-transformers"
+version = "0"  # releases are the image's tags
+description = "Gradio app that runs Hugging Face transformers and diffusers models from a local cache"
+requires-python = ">=3.12"
+dependencies = [
+  # The base image's own builds. PyPI has no +cu128 versions, so if the base image changes
+  # and these don't, the install fails instead of replacing its CUDA build.
+  "torch==2.11.0+cu128",
+  "torchvision==0.26.0+cu128",
+  "torchaudio==2.11.0+cu128",
+
+  # Pinned exactly and together: the app reads internal task maps (SUPPORTED_TASKS,
+  # AutoPipeline mappings, _sanitize_parameters), and diffusers uses transformers for its
+  # text encoders.
+  "transformers==5.27.1",
+  "diffusers==0.43.0",
+  "accelerate==1.16.0",
+  "bitsandbytes==0.49.2",
+
+  "gradio==6.34.0",
+  "av==19.1.0",
+  "huggingface_hub",
+  "numpy",
+  "pillow",
+  "protobuf",
+  "sentencepiece",
+  "tqdm",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
