@@ -18,6 +18,9 @@ services:
       GRADIO_ROOT_PATH: /hf
       # Hub metadata lookups for repo ids that are not cached (no weights); "off" disables.
       HUB_METADATA_URL: https://huggingface.co
+      # Keeps GPU memory from fragmenting: without it, a 1024x1024 Qwen-Image 2.1 edit ran out
+      # of memory on the 11 GB card with 1.6 GiB reserved but unusable.
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     volumes:
       # The whole HF_HOME (hub cache and token), writable: the app downloads models into
       # the cache with the token. The portal's login is the gate, and the app never runs
