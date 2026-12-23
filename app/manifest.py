@@ -24,6 +24,7 @@ TRANSFORMERS_INPUTS = {
     "image-text-to-text": ["images=image", "text=text"],
     "any-to-any": ["text=text", "images=image", "audio=audio", "videos=video"],
 }
+
 BY_TYPE = {"text": ["text"], "image": ["image"], "audio": ["audio"], "video": ["video"],
            "multimodal": ["image"]}
 
@@ -51,12 +52,14 @@ TRANSFORMERS_OUTPUTS = {
     "any-to-any": {"text"},
     "table-question-answering": {"text"},
 }
+
 # Tasks the AutoPipeline mappings don't list for a pipeline class. Without an image these
 # pipelines generate, with one they edit it.
 EXTRA_TASKS = {
     "Flux3DistilledModularPipeline": ["text-to-image", "image-to-image"],
     "QwenImage21Pipeline": ["text-to-image", "image-to-image"],
 }
+
 DIFFUSERS_OUTPUTS = {"text-to-audio": {"audio"}}  # every other diffusers task: images/frames
 
 
@@ -71,8 +74,10 @@ def input_spec(library, task):
     if library == "diffusers":
         names = {"text": "prompt", "image": "image", "image2": "mask_image", "video": "video"}
         return [(names[b], b) for b in data()["diffusers"]["tasks"][task]["boxes"]]
+
     spec = TRANSFORMERS_INPUTS.get(task) or BY_TYPE.get(
         data()["transformers"]["tasks"][task]["type"], ["text"])
+
     return [tuple(s.split("=", 1)) if "=" in s else (None, s) for s in spec]
 
 
@@ -83,6 +88,7 @@ def boxes(library, task):
 def output_kinds(library, task):
     if library == "diffusers":
         return DIFFUSERS_OUTPUTS.get(task, {"images"})
+
     return TRANSFORMERS_OUTPUTS.get(task, set())
 
 
@@ -93,7 +99,9 @@ def candidates(info):
     its family (e.g. SD text-to-image also does image-to-image and inpainting)."""
     if not info:
         return []
+
     lib = data()[info["library"]]
+
     if info["library"] == "transformers":
         found = [t for a in info["architectures"] for t in lib["classes"].get(a, [])]
         found += lib["model_types"].get(info["model_type"], [])
@@ -102,5 +110,6 @@ def candidates(info):
         fams = [by_task for by_task in lib["families"].values() if name in by_task.values()]
         found = [t for by_task in fams for t, c in by_task.items() if c == name]
         found += [t for by_task in fams for t in by_task] + EXTRA_TASKS.get(name, [])
+
     return list(dict.fromkeys(found))
 

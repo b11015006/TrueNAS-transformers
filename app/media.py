@@ -12,22 +12,28 @@ def decode_audio(path, rate, start=0.0, end=None):
         resampler = av.AudioResampler(format="flt", layout="mono", rate=rate)
         if start > 0:
             container.seek(int(start * 1e6))
+
         chunks = []
         for frame in container.decode(audio=0):
             t = float(frame.pts * frame.time_base) if frame.pts is not None else 0.0
             if t + frame.samples / frame.sample_rate < start:
                 continue
+
             if end is not None and t >= end:
                 break
+
             for r in resampler.resample(frame):
                 samples = r.to_ndarray().reshape(-1)
                 r_start = float(r.pts * r.time_base) if r.pts is not None else t
+
                 lo = max(0, int(round((start - r_start) * rate)))
                 hi = len(samples)
                 if end is not None:
                     hi = min(hi, int(round((end - r_start) * rate)))
+
                 if hi > lo:
                     chunks.append(samples[lo:hi])
+
     if not chunks:
         raise ValueError("No audio samples in the requested range")
     return np.concatenate(chunks)
@@ -41,6 +47,7 @@ def decode_frames(path, limit=64):
             frames.append(frame.to_image())
             if len(frames) >= limit:
                 break
+
     if not frames:
         raise ValueError("No video frames in the file")
     return frames
@@ -49,10 +56,13 @@ def decode_frames(path, limit=64):
 def write_wav(path, audio, rate):
     audio = np.asarray(audio, dtype=np.float32)
     audio = audio.squeeze()
-    if audio.ndim > 1 and audio.shape[0] < audio.shape[1]:  # (channels, samples) -> (samples, channels)
+    # (channels, samples) -> (samples, channels)
+    if audio.ndim > 1 and audio.shape[0] < audio.shape[1]:
         audio = audio.T
+
     channels = 1 if audio.ndim == 1 else audio.shape[1]
     pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2")
+
     with wave.open(str(path), "wb") as w:
         w.setnchannels(channels)
         w.setsampwidth(2)
@@ -65,6 +75,7 @@ def srt_time(seconds):
     h, ms = divmod(ms, 3_600_000)
     m, ms = divmod(ms, 60_000)
     s, ms = divmod(ms, 1000)
+
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
@@ -76,10 +87,15 @@ def srt_from_chunks(chunks, offset, duration):
         start, end = chunk.get("timestamp") or (None, None)
         if not text or start is None:
             continue
+
         end = duration if end is None else min(end, duration)
         if end <= start:
             end = min(start + 1.0, duration) if start < duration else start + 0.5
-        cues.append(f"{len(cues) + 1}\n{srt_time(start + offset)} --> {srt_time(end + offset)}\n{text}\n\n")
+
+        cues.append(f"{len(cues) + 1}\n"
+                    f"{srt_time(start + offset)} --> {srt_time(end + offset)}\n"
+                    f"{text}\n\n")
+
     return "".join(cues)
 
 
@@ -90,21 +106,28 @@ def to_jsonable(obj, images, path="result", limit=64):
     if isinstance(obj, Image.Image):
         images.append((obj, path))
         return f"<image {obj.width}x{obj.height}, shown in the gallery as {path}>"
+
     if hasattr(obj, "detach"):  # torch tensor
         obj = obj.detach().float().cpu().numpy()
+
     if isinstance(obj, np.ndarray):
         if obj.size <= limit:
             return obj.tolist()
         return {"shape": list(obj.shape), "dtype": str(obj.dtype),
                 "head": obj.reshape(-1)[:8].tolist()}
+
     if isinstance(obj, np.generic):
         return obj.item()
+
     if isinstance(obj, dict):
         return {str(k): to_jsonable(v, images, f"{path}.{k}", limit) for k, v in obj.items()}
+
     if isinstance(obj, (list, tuple)):
         if len(obj) > limit and all(isinstance(x, (int, float, list)) for x in obj[:8]):
             return {"length": len(obj), "head": to_jsonable(list(obj[:8]), images, path, limit)}
         return [to_jsonable(v, images, f"{path}[{i}]", limit) for i, v in enumerate(obj)]
+
     if obj is None or isinstance(obj, (str, int, float, bool)):
         return obj
+
     return repr(obj)

@@ -40,6 +40,7 @@ SKIP = {
     "callback_on_step_end_tensor_inputs", "kwargs", "timesteps", "sigmas",
     "image_cond_latents", "reference_crop",
 }
+
 # Annotations naming these mean a tensor, image or callable: not a form field.
 NOT_FORM = ("Tensor", "Callable", "Image", "ndarray", "Generator", "Module")
 
@@ -79,10 +80,13 @@ def modular_blocks(repo):
     blocks = getattr(diffusers, name, None)
     if blocks is None:
         raise ValueError(f"this diffusers version has no {name}")
+
     blocks = blocks()
+
     if "prompt_upsampler" in blocks.sub_blocks and \
             not os.path.isdir(os.path.join(hub.local_path(repo), "prompt_upsampler")):
         blocks.sub_blocks.pop("prompt_upsampler")
+
     return blocks
 
 
@@ -92,11 +96,14 @@ def pipeline_class(task, repo):
     info = hub.cached_info(repo) or {}
     native = info.get("class_name")
     families = manifest.data()["diffusers"]["families"]
+
     for by_task in families.values():
         if native in by_task.values() and task in by_task:
             return getattr(diffusers, by_task[task])
+
     if native and getattr(diffusers, native, None) is not None:
         return getattr(diffusers, native)
+
     raise ValueError(f"no diffusers pipeline for {task} from {native or repo}")
 
 
@@ -104,14 +111,19 @@ def _annotation_kind(annotation):
     """Field kind from a type annotation, or None if it isn't a form value."""
     if annotation is inspect.Parameter.empty:
         return "json"
+
     text = repr(annotation)
     if any(word in text for word in NOT_FORM):
         return None
+
     args = [a for a in typing.get_args(annotation) if a is not type(None)]
+
     if typing.get_origin(annotation) is typing.Literal:
         return "choice"
+
     if typing.get_origin(annotation) in (typing.Union, types.UnionType):
         annotation = args[0] if len(args) == 1 else None  # Optional[x] -> x; wider -> JSON
+
     return {bool: "bool", int: "int", float: "float", str: "str"}.get(annotation, "json")
 
 
@@ -120,16 +132,22 @@ SEED = "Random seed. Empty: a new seed each run, shown in the raw result."
 
 def _modular_specs(repo):
     specs = [fields.spec("seed", "int", None, help_text=SEED)]
+
     for p in modular_blocks(repo).inputs:
         if not p.name or p.name in SKIP or p.kwargs_type or "embeds" in p.name:
             continue
+
         kind = _annotation_kind(inspect.Parameter.empty if p.type_hint is None else p.type_hint)
         if kind is None:
             continue
+
         default = list(p.default) if isinstance(p.default, tuple) else p.default
         choices = list(typing.get_args(p.type_hint)) if kind == "choice" else []
-        specs.append(fields.spec(p.name, kind, default, None, " ".join((p.description or "").split()),
+
+        specs.append(fields.spec(p.name, kind, default, None,
+                                 " ".join((p.description or "").split()),
                                  "", False, choices))
+
     return specs
 
 
@@ -137,22 +155,28 @@ def _modular_specs(repo):
 def _specs(task, repo):
     if is_modular(repo):
         return _modular_specs(repo)
+
     cls = pipeline_class(task, repo)
     docs = fields.parse_args_doc(inspect.getdoc(cls.__call__))
     specs = [fields.spec("seed", "int", None, help_text=SEED)]
+
     for p in list(inspect.signature(cls.__call__).parameters.values()):
         if p.name in SKIP or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) or "embeds" in p.name:
             continue
+
         kind = _annotation_kind(p.annotation)
         if kind is None:
             continue
+
         default = None if p.default is p.empty else p.default
         doc = docs.get(p.name, {"type": "", "help": ""})
         choices = list(typing.get_args(p.annotation)) if kind == "choice" else []
         if kind == "json" and doc["type"]:
             kind = fields.parse_type(doc["type"])[0]
+
         specs.append(fields.spec(p.name, kind, default, None, doc["help"], doc["type"],
                                  False, choices))
+
     return specs
 
 
@@ -174,21 +198,26 @@ def _load_modular(repo, device, dtype, offload):
     float32, as the FLUX 3 docs do. Model offload is the components manager's."""
     if offload not in ("none", "model"):
         raise ValueError(f"modular pipelines support model offloading only, not {offload!r}")
+
     offload = offload == "model" and device.startswith("cuda")
     manager = diffusers.ComponentsManager() if offload else None
+
     pipe = modular_blocks(repo).init_pipeline(hub.local_path(repo),
                                                         components_manager=manager)
     pipe.load_components(dtype={"vae": torch.float32, "default": DTYPES[dtype]},
                          local_files_only=True)
+
     # load_components only warns when a component fails to load.
     missing = [n for n in pipe.pretrained_component_names if getattr(pipe, n, None) is None]
     if missing:
         raise RuntimeError(f"could not load {', '.join(missing)} (see the app log)")
+
     if offload:
         # One component on the GPU at a time. The default strategy keeps the text encoder there
         # whenever the next model's weights fit, leaving too little memory to run it.
         manager.enable_auto_cpu_offload(device=device,
                                         offload_strategy=lambda hooks, **_: hooks)
+
     return pipe, offload
 
 
@@ -203,6 +232,7 @@ def load(task, repo, device, dtype, trust_remote_code, memory=None):
     .to(device). Offloading applies on CUDA only."""
     memory = memory or {}
     offload = memory.get("offload", "none")
+
     if is_modular(repo):
         pipe, placed = _load_modular(repo, device, dtype, offload)
         offload = "none"
@@ -213,21 +243,27 @@ def load(task, repo, device, dtype, trust_remote_code, memory=None):
                                    dtype=DTYPES[dtype],
                                    local_files_only=True)
         placed = False
+
     pipe.set_progress_bar_config(disable=True)
+
     denoiser = getattr(pipe, "transformer", None) or getattr(pipe, "unet", None)
     if memory.get("layerwise_fp8") and hasattr(denoiser, "enable_layerwise_casting"):
         # fp8 storage, upcast to the run dtype for compute.
         denoiser.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn,
                                           compute_dtype=DTYPES[dtype])
+
     if memory.get("channels_last") and getattr(pipe, "unet", None) is not None:
         pipe.unet.to(memory_format=torch.channels_last)
+
     vae = getattr(pipe, "vae", None)
     if memory.get("vae_slicing") and hasattr(vae, "enable_slicing"):
         vae.enable_slicing()
     if memory.get("vae_tiling") and hasattr(vae, "enable_tiling"):
         vae.enable_tiling()
+
     if placed:
         return pipe
+
     if offload != "none" and device.startswith("cuda"):
         if offload == "model":
             pipe.enable_model_cpu_offload()
@@ -238,6 +274,7 @@ def load(task, repo, device, dtype, trust_remote_code, memory=None):
                                       offload_device=torch.device("cpu"),
                                       offload_type="leaf_level", use_stream=True)
         return pipe
+
     return pipe.to(device)
 
 
@@ -249,14 +286,17 @@ def _bf16_attention_in_fp32():
     if not torch.cuda.is_available() or torch.cuda.is_bf16_supported(including_emulation=False):
         yield
         return
+
     functional = torch.nn.functional
     original = functional.scaled_dot_product_attention
 
     def attention(query, key, value, attn_mask=None, **kw):
         if query.dtype != torch.bfloat16 or query.device.type != "cuda":
             return original(query, key, value, attn_mask=attn_mask, **kw)
+
         if attn_mask is not None and attn_mask.is_floating_point():
             attn_mask = attn_mask.float()
+
         return original(query.float(), key.float(), value.float(), attn_mask=attn_mask,
                         **kw).to(query.dtype)
 
@@ -273,22 +313,28 @@ def run(pipe, task, inputs, opts):
     seed = opts.pop("seed", None)
     if seed is None:
         seed = random.randrange(2**31)
+
     modular = isinstance(pipe, diffusers.ModularPipeline)
     params = ({p.name for p in pipe.blocks.inputs} if modular
               else inspect.signature(type(pipe).__call__).parameters)
+
     kwargs = {}
     for kw in _input_names(type(pipe), params, task):
         v = inputs.get(INPUT_BOXES[kw])
         if INPUT_BOXES[kw] == "video" and v:
             v = media.decode_frames(v)
+
         if v not in (None, ""):
             kwargs[kw] = v
+
     device = pipe.device.type if pipe.device.type != "mps" else "cpu"
     if modular:
         device = "cpu"  # the same seed gives the same image with and without offloading
+
     kwargs["generator"] = torch.Generator(device=device).manual_seed(int(seed))
     if "output_type" in params and task != "text-to-audio":
         kwargs["output_type"] = "pil"
+
     with _bf16_attention_in_fp32():
         if modular:
             result = types.SimpleNamespace(**pipe(**kwargs, **opts, output=["images"]))
@@ -299,21 +345,27 @@ def run(pipe, task, inputs, opts):
     for name in ("nsfw_content_detected",):
         if getattr(result, name, None) is not None:
             out["raw"][name] = getattr(result, name)
+
     images = list(getattr(result, "images", None) or [])
     frames = getattr(result, "frames", None)
     if frames is not None and len(frames):
         images = list(frames[0])  # the first video of the batch, as frames
         out["raw"]["frames"] = len(images)
+
     if images:
         out["images"] = images
         out["raw"]["images"] = [f"{im.width}x{im.height}" for im in images if hasattr(im, "width")]
+
     audios = getattr(result, "audios", None)
     if audios is not None and len(audios):
         rate = (getattr(getattr(pipe, "vae", None), "sampling_rate", None)
-                or getattr(getattr(getattr(pipe, "vae", None), "config", None), "sampling_rate", None)
+                or getattr(getattr(getattr(pipe, "vae", None), "config", None),
+                           "sampling_rate", None)
                 or 16000)
+
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         out["audio"] = tempfile.mktemp(suffix=".wav", dir=OUT_DIR)
         media.write_wav(out["audio"], audios[0], rate)
         out["raw"]["audio_sampling_rate"] = rate
+
     return out

@@ -1,4 +1,5 @@
-"""Whisper long-form transcription with segment timestamps, as breeze-asr-caption's transcribe.py does it.
+"""Whisper long-form transcription with segment timestamps, as breeze-asr-caption's
+transcribe.py does it.
 
 The ASR pipeline reaches the same generate() call but decodes the result
 differently, and its words and timestamps drift from the direct call. For Whisper
@@ -23,6 +24,7 @@ def transcribe(pipe, audio, rate, opts):
     fe, model = pipe.feature_extractor, pipe.model
     gen = dict(opts.get("generate_kwargs") or {})
     gen.update({k: v for k, v in opts.items() if k not in PIPELINE_ONLY})
+
     if gen.get("language") in ("auto", "", None):
         gen.pop("language", None)
 
@@ -42,7 +44,9 @@ def transcribe(pipe, audio, rate, opts):
     for seg in out["segments"][0]:
         text = pipe.tokenizer.decode(seg["tokens"], skip_special_tokens=True).strip()
         if text:
-            chunks.append({"timestamp": (round(float(seg["start"]), 3), round(float(seg["end"]), 3)),
+            chunks.append({"timestamp": (round(float(seg["start"]), 3),
+                                         round(float(seg["end"]), 3)),
                            "text": text})
+
     return {"text": " ".join(c["text"] for c in chunks), "chunks": chunks,
             "decoder": "whisper long-form generate (segments)"}

@@ -19,6 +19,7 @@ HUB = os.environ.get("HUB_METADATA_URL", "https://huggingface.co").rstrip("/")
 # (shared components) are not listed.
 LOCAL_PREFIX = "local:"
 LOCAL_DIR = os.path.join(constants.HF_HOME, "local")
+
 # A diffusers modular pipeline's index. Only read for local folders: a Hub repo's modular index
 # may name components in other repos.
 MODULAR_INDEX = "modular_model_index.json"
@@ -32,9 +33,11 @@ def local_path(repo):
     """The folder of a local:<name> id, or None if it isn't one (or the name is unsafe)."""
     if not is_local(repo):
         return None
+
     name = repo.strip()[len(LOCAL_PREFIX):].strip()
     if not name or "/" in name or "\\" in name or name.startswith((".", "_")):
         return None
+
     return os.path.join(LOCAL_DIR, name)
 
 
@@ -45,6 +48,7 @@ def local_repos():
         names = sorted(os.listdir(LOCAL_DIR))
     except OSError:
         return []
+
     return [LOCAL_PREFIX + n for n in names if not n.startswith((".", "_"))
             and any(os.path.isfile(os.path.join(LOCAL_DIR, n, f))
                     for f in ("model_index.json", MODULAR_INDEX, "config.json"))]
@@ -56,12 +60,14 @@ def cached_repos():
         repos = sorted(r.repo_id for r in scan_cache_dir().repos if r.repo_type == "model")
     except Exception:  # no cache folder yet
         repos = []
+
     return repos + local_repos()
 
 
 # Formats the app never loads; not downloaded.
 IGNORE = ["*.h5", "*.msgpack", "*.ot", "*.tflite", "*.mlmodel", "*.onnx", "*.onnx_data",
           "onnx/*", "openvino/*", "coreml/*", "flax_model*", "tf_model*", "rust_model*"]
+
 # Pickled weights, skipped when the repo has safetensors (the libraries prefer those).
 PICKLED = ["*.bin", "*.pt", "*.pth", "*.ckpt"]
 
@@ -82,6 +88,7 @@ def cached_file(repo, filename):
         path = local_path(repo)
         path = path and os.path.join(path, filename)
         return path if path and os.path.isfile(path) else None
+
     path = try_to_load_from_cache(repo, filename, revision=resolve_revision(repo))
     return path if isinstance(path, str) else None
 
@@ -92,6 +99,7 @@ def resolve_revision(repo):
     root = os.path.join(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
     if is_local(repo) or os.path.isfile(os.path.join(root, "refs", "main")):
         return None
+
     snaps = os.path.join(root, "snapshots")
     names = os.listdir(snaps) if os.path.isdir(snaps) else []
     return max(names, key=lambda d: os.path.getmtime(os.path.join(snaps, d)), default=None)
@@ -101,6 +109,7 @@ def _cached_json(repo, filename):
     path = cached_file(repo, filename)
     if path is None:
         return None
+
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
@@ -119,14 +128,17 @@ def cached_info(repo):
     index = _cached_json(repo, "model_index.json")
     if index is not None:
         return {"library": "diffusers", "class_name": index.get("_class_name")}
+
     index = _cached_json(repo, MODULAR_INDEX) if is_local(repo) else None
     if index is not None:
         return {"library": "diffusers", "class_name": index.get("_class_name"),
                 "blocks": index.get("_blocks_class_name")}
+
     config = cached_config(repo)
     if config is not None:
         return {"library": "transformers", "architectures": config.get("architectures") or [],
                 "model_type": config.get("model_type")}
+
     return None
 
 
@@ -135,21 +147,27 @@ def about(repo, revision=None):
     run it (a complete diffusers pipeline or transformers model)."""
     if HUB == "off":
         return ""
+
     url = f"{HUB}/api/models/{urllib.parse.quote(repo, safe='/')}"
     if revision:
         url += "/revision/" + urllib.parse.quote(revision, safe="")
+
     token = get_token()  # needed for private repos
     req = urllib.request.Request(url + "?blobs=true",
                                  headers={"Authorization": f"Bearer {token}"} if token else {})
+
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             meta = json.load(r)
     except (OSError, ValueError) as e:
         return f"Could not look up `{repo}`: {e}"
+
     sizes = {f["rfilename"]: f.get("size") or 0 for f in meta.get("siblings") or []}
     size = sum(sizes[f] for f in filter_repo_objects(sizes, ignore_patterns=ignored(sizes)))
+
     needed = {"diffusers": "model_index.json", "transformers": "config.json"}
     runs = needed.get(meta.get("library_name")) in sizes
+
     return (f"`{repo}`: {size / 1e9:.1f} GB to download. "
             + ("" if runs else "**This app can't run it**: not a complete transformers or "
                                "diffusers model. ")
