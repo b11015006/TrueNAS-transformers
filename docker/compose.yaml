@@ -7,6 +7,8 @@ services:
       - "127.0.0.1:10001:80"   # reached only through the TrueNAS-Portal app, at /hf/
     mem_limit: 24g
     memswap_limit: 24g
+    # If the whole NAS runs out of RAM, the kernel kills this app before the VM or TrueNAS itself.
+    oom_score_adj: 1000
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
