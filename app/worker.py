@@ -79,6 +79,7 @@ class Worker:
         try:
             result, error, out_of_memory = self._conn.recv()
         except (EOFError, OSError):
+            assert self._process is not None  # only stop() clears it
             self._process.join(STOP_TIMEOUT)
             code = self._process.exitcode
             self.stop()

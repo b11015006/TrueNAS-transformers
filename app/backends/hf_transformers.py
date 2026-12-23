@@ -236,7 +236,8 @@ def run(pipe, task, inputs, opts):
     start, end = inputs["start"], inputs["end"]
     duration = None
 
-    args, kwargs = [], {}
+    args: list = []
+    kwargs = {}
 
     for kw, box in manifest.input_spec(task):
         v = inputs.get(box)

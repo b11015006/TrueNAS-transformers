@@ -59,7 +59,7 @@ def pick_model(repo, task=None):
 def library_of(task, repo):
     """The library that runs the task with this model; None until both are chosen and fit."""
     info = hub.cached_info(repo) if repo else None
-    return info["library"] if task and task in manifest.candidates(info) else None
+    return info["library"] if info and task in manifest.candidates(info) else None
 
 
 def can_load(task, repo):
@@ -146,7 +146,7 @@ def option_field(f):
             comp = gr.Dropdown(["", "true", "false"], value="", **kw)
         elif kind == "choice":
             comp = gr.Dropdown(["", *f["choices"]],
-                               value=value if value in f["choices"] else "", **kw)
+                               value=next((c for c in f["choices"] if c == value), ""), **kw)
         elif kind == "json":
             text = fields.display(f)
             lines = min(12, text.count("\n") + 1) if text else 1
@@ -291,7 +291,7 @@ def _model_key(task, repo, device, dtype, *memory):
     loads something else for it; the memory options only count for diffusers."""
     info = hub.cached_info(repo) if repo else None
     found = manifest.candidates(info)
-    if not found:
+    if not info or not found:
         raise gr.Error(f"{repo or 'No model'}: not a model on disk that this app can run")
 
     task = task or found[0]
@@ -562,7 +562,7 @@ def build():
                         return gr.update()
 
                 for comp in comps:
-                    comp.change(sync, comps, options, api_name=False)
+                    comp.change(sync, comps, options, api_visibility="private")
 
             gr.Markdown("### Results")
             run_btn = gr.Button("Run", variant="primary", size="lg")
@@ -591,10 +591,10 @@ def build():
 
         # Both events: a new model may keep the task, and its options and inputs still differ.
         task.change(task_view, [task, repo], view, api_name="task_info")
-        repo.change(task_view, [task, repo], view, api_name=False)
+        repo.change(task_view, [task, repo], view, api_visibility="private")
 
         gr.on([task.change, repo.change], lambda: gr.update(visible=False), None, results,
-              api_name=False, queue=False)
+              api_visibility="private", queue=False)
 
         choice = [task, repo, device, dtype, offload, vae_slicing, vae_tiling, layerwise_fp8,
                   channels_last]
@@ -602,21 +602,25 @@ def build():
         page = [*choice, load_btn, work, status]
 
         gr.on([task.change, repo.change], can_load, [task, repo], [memory_col, load_btn],
-              api_name=False, queue=False, show_progress="hidden")
+              api_visibility="private", queue=False, show_progress="hidden")
 
-        demo.load(show, [task, repo], page, api_name=False)
+        demo.load(show, [task, repo], page, api_visibility="private")
 
-        loading = load_btn.click(load_or_unload, [load_btn, *choice], status, api_name=False,
-                                 show_progress="full", concurrency_id="model", concurrency_limit=1)
+        loading = load_btn.click(load_or_unload, [load_btn, *choice], status,
+                                 api_visibility="private", show_progress="full",
+                                 concurrency_id="model", concurrency_limit=1)
 
-        gr.Timer(3).tick(vram, None, vram_bar, api_name=False, queue=False, show_progress="hidden")
+        # Named, or it would take the name of the public vram endpoint.
+        gr.Timer(3).tick(vram, None, vram_bar, api_name="vram_timer", api_visibility="private",
+                         queue=False, show_progress="hidden")
 
         gr.on([new_repo.submit, new_repo.blur, new_revision.blur], about, [new_repo, new_revision],
-              new_about, api_name=False, queue=False, show_progress="hidden")
+              new_about, api_visibility="private", queue=False, show_progress="hidden")
 
         download_btn.click(download, [new_repo, new_revision], download_note, api_name="download",
                            show_progress="full", concurrency_id="model", concurrency_limit=1) \
-            .success(lambda: gr.update(choices=models()), None, repo, api_name=False, queue=False)
+            .success(lambda: gr.update(choices=models()), None, repo,
+                     api_visibility="private", queue=False)
 
         unload_btn.click(unload, None, status, api_name="unload",
                          concurrency_id="model", concurrency_limit=1)
@@ -624,7 +628,8 @@ def build():
         libs_btn.click(backends.imported_libraries, None, libs_out, api_name="libraries")
 
         # Results show as soon as Run is clicked: the run's progress shows there.
-        run_btn.click(lambda: gr.update(visible=True), None, results, api_name=False, queue=False)
+        run_btn.click(lambda: gr.update(visible=True), None, results,
+                      api_visibility="private", queue=False)
         ran = run_btn.click(run, [task, repo, device, dtype,
                             text, image, image2, audio, video, start, end, options,
                             offload, vae_slicing, vae_tiling, layerwise_fp8, channels_last],
@@ -635,13 +640,14 @@ def build():
 
         # Both outcomes: a failed load leaves nothing loaded, and returns no status.
         for event in (loading.success, loading.failure, ran.success, ran.failure):
-            event(show, [task, repo], page, api_name=False, queue=False, show_progress="hidden")
+            event(show, [task, repo], page, api_visibility="private", queue=False,
+                  show_progress="hidden")
 
         history_btn.click(history, None, [past_media, past_files], api_name="history", queue=False)
 
         for event in (demo.load, past.expand, ran.success):
-            event(history_view, None, [past_media, past_files, past_empty], api_name=False,
-                  queue=False, show_progress="hidden")
+            event(history_view, None, [past_media, past_files, past_empty],
+                  api_visibility="private", queue=False, show_progress="hidden")
 
     return demo
 

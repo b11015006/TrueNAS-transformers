@@ -73,7 +73,11 @@ def is_modular(repo):
 def modular_blocks(repo):
     """The blocks of a local modular pipeline. The prompt upsampler (a separate 9B model) is
     left out unless the folder has it, so the prompt is used as typed."""
-    name = hub.cached_info(repo)["blocks"]
+    info, folder = hub.cached_info(repo), hub.local_path(repo)
+    if not info or not folder:
+        raise ValueError(f"{repo} is not a local modular pipeline")
+
+    name = info["blocks"]
     blocks = getattr(diffusers, name, None)
     if blocks is None:
         raise ValueError(f"this diffusers version has no {name}")
@@ -81,7 +85,7 @@ def modular_blocks(repo):
     blocks = blocks()
 
     if "prompt_upsampler" in blocks.sub_blocks and \
-            not os.path.isdir(os.path.join(hub.local_path(repo), "prompt_upsampler")):
+            not os.path.isdir(os.path.join(folder, "prompt_upsampler")):
         blocks.sub_blocks.pop("prompt_upsampler")
 
     return blocks
@@ -193,7 +197,9 @@ def _load_modular(repo, device, dtype, offload):
         raise ValueError(f"modular pipelines support model offloading only, not {offload!r}")
 
     offload = offload == "model" and device.startswith("cuda")
-    manager = diffusers.ComponentsManager() if offload else None
+    manager = None
+    if offload:
+        manager = diffusers.ComponentsManager()  # pyright: ignore[reportPrivateImportUsage]
 
     pipe = modular_blocks(repo).init_pipeline(hub.local_path(repo),
                                                         components_manager=manager)
@@ -205,7 +211,7 @@ def _load_modular(repo, device, dtype, offload):
     if missing:
         raise RuntimeError(f"could not load {', '.join(missing)} (see the app log)")
 
-    if offload:
+    if manager is not None:
         # One component on the GPU at a time. The default strategy keeps the text encoder there
         # whenever the next model's weights fit, leaving too little memory to run it.
         manager.enable_auto_cpu_offload(device=device,
@@ -240,7 +246,8 @@ def load(task, repo, device, dtype, memory=None):
     pipe.set_progress_bar_config(disable=True)
 
     denoiser = getattr(pipe, "transformer", None) or getattr(pipe, "unet", None)
-    if memory.get("layerwise_fp8") and hasattr(denoiser, "enable_layerwise_casting"):
+    if memory.get("layerwise_fp8") and denoiser is not None \
+            and hasattr(denoiser, "enable_layerwise_casting"):
         # fp8 storage, upcast to the run dtype for compute.
         denoiser.enable_layerwise_casting(storage_dtype=torch.float8_e4m3fn,
                                           compute_dtype=DTYPES[dtype])
@@ -249,9 +256,9 @@ def load(task, repo, device, dtype, memory=None):
         pipe.unet.to(memory_format=torch.channels_last)
 
     vae = getattr(pipe, "vae", None)
-    if memory.get("vae_slicing") and hasattr(vae, "enable_slicing"):
+    if memory.get("vae_slicing") and vae is not None and hasattr(vae, "enable_slicing"):
         vae.enable_slicing()
-    if memory.get("vae_tiling") and hasattr(vae, "enable_tiling"):
+    if memory.get("vae_tiling") and vae is not None and hasattr(vae, "enable_tiling"):
         vae.enable_tiling()
 
     if placed:
@@ -307,7 +314,8 @@ def run(pipe, task, inputs, opts):
     if seed is None:
         seed = random.randrange(2**31)
 
-    modular = isinstance(pipe, diffusers.ModularPipeline)
+    modular = isinstance(
+        pipe, diffusers.ModularPipeline)  # pyright: ignore[reportPrivateImportUsage]
     params = ({p.name for p in pipe.blocks.inputs} if modular
               else inspect.signature(type(pipe).__call__).parameters)
 
@@ -333,7 +341,7 @@ def run(pipe, task, inputs, opts):
         else:
             result = pipe(**kwargs, **opts)
 
-    out = {"raw": {"pipeline": type(pipe).__name__, "seed": int(seed)}}
+    out: dict = {"raw": {"pipeline": type(pipe).__name__, "seed": int(seed)}}
     for name in ("nsfw_content_detected",):
         if getattr(result, name, None) is not None:
             out["raw"][name] = getattr(result, name)
