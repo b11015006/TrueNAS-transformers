@@ -9,8 +9,6 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-LIBRARIES = ("transformers", "diffusers")
-
 # transformers: which input boxes a task uses. A bare name is passed positionally;
 # "kw=box" passes that box as keyword kw. Boxes: text, image, image2, audio, video.
 # Tasks missing here use their SUPPORTED_TASKS "type".
@@ -69,20 +67,18 @@ def data():
         return json.load(f)
 
 
-def input_spec(library, task):
-    """[(keyword or None, box)]; diffusers inputs are always keywords of __call__."""
-    if library == "diffusers":
-        names = {"text": "prompt", "image": "image", "image2": "mask_image", "video": "video"}
-        return [(names[b], b) for b in data()["diffusers"]["tasks"][task]["boxes"]]
-
+def input_spec(task):
+    """[(keyword or None, box)] of a transformers task. The diffusers backend reads its inputs
+    from the pipeline class instead."""
     spec = TRANSFORMERS_INPUTS.get(task) or BY_TYPE.get(
         data()["transformers"]["tasks"][task]["type"], ["text"])
 
     return [tuple(s.split("=", 1)) if "=" in s else (None, s) for s in spec]
 
 
-def boxes(library, task):
-    return {box for _, box in input_spec(library, task)}
+def boxes(task):
+    """The input boxes of a transformers task."""
+    return {box for _, box in input_spec(task)}
 
 
 def output_kinds(library, task):

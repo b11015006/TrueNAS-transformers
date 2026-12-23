@@ -189,10 +189,6 @@ def dict_schema(option, repo, value):
     return None  # dict options (cross_attention_kwargs...) are key/value tables
 
 
-# Offloading choices, from the diffusers memory guide (optimization/memory).
-OFFLOAD = ["none", "model", "sequential", "group"]
-
-
 def _load_modular(repo, device, dtype, offload):
     """Build the pipeline and load its components from the local folder; the VAE runs in
     float32, as the FLUX 3 docs do. Model offload is the components manager's."""
@@ -225,7 +221,7 @@ def load_id(task, repo):
     return pipeline_class(task, repo).__name__
 
 
-def load(task, repo, device, dtype, trust_remote_code, memory=None):
+def load(task, repo, device, dtype, memory=None):
     """Load the pipeline and apply the memory options of the diffusers memory guide, in its
     order: layerwise casting and channels_last on the denoiser, VAE slicing and tiling, then
     either an offload method (which places the parts itself; never .to(device) first) or
@@ -327,9 +323,8 @@ def run(pipe, task, inputs, opts):
         if v not in (None, ""):
             kwargs[kw] = v
 
-    device = pipe.device.type if pipe.device.type != "mps" else "cpu"
-    if modular:
-        device = "cpu"  # the same seed gives the same image with and without offloading
+    # Modular: on the CPU, the same seed gives the same image with and without offloading.
+    device = "cpu" if modular else pipe.device.type
 
     kwargs["generator"] = torch.Generator(device=device).manual_seed(int(seed))
     if "output_type" in params and task != "text-to-audio":

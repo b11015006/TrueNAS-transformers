@@ -28,7 +28,7 @@ for row in table:
 audio = np.concatenate(clips)
 
 
-def write(path, codec, fmt, layout="mono"):
+def write(path, codec, layout="mono"):
     with av.open(str(path), "w") as c:
         s = c.add_stream(codec, rate=48000 if codec == "libopus" else rate, layout=layout)
         rs = av.AudioResampler(format=s.codec_context.format.name, layout=layout, rate=s.codec_context.sample_rate)
@@ -41,7 +41,7 @@ def write(path, codec, fmt, layout="mono"):
             c.mux(p)
 
 
-write(out / "speech.wav", "pcm_s16le", "wav")
-write(out / "speech.mka", "libopus", "matroska", layout="stereo")
+write(out / "speech.wav", "pcm_s16le")
+write(out / "speech.mka", "libopus", layout="stereo")
 (out / "speech.txt").write_text(" ".join(texts) + "\n")
 print(f"{len(audio) / rate:.1f} s, {len(texts)} clips -> {out}")

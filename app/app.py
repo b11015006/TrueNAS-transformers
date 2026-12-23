@@ -10,7 +10,6 @@ the GPU. The app is offline: models must already be in the HF cache.
 import gc
 import json
 import mimetypes
-import os
 import threading
 import traceback
 from pathlib import Path
@@ -125,7 +124,7 @@ def task_view(task, repo):
 
     backend = backends.get(library)
     used = (backend.input_boxes(task, repo) if hasattr(backend, "input_boxes")
-            else manifest.boxes(library, task))
+            else manifest.boxes(task))
 
     labels = {**DEFAULT_LABELS, **BOX_LABELS.get(library, {})}
     shown = manifest.output_kinds(library, task)
@@ -345,9 +344,7 @@ def _ensure_loaded(*choice):
 
     error = None
     try:
-        # Remote code is never run: a repo's own Python would run with the HF token and a
-        # writable cache.
-        pipe = backends.get(library).load(task, repo, device, dtype, False, memory=dict(memory))
+        pipe = backends.get(library).load(task, repo, device, dtype, memory=dict(memory))
     except Exception as e:
         traceback.print_exc()
         error = f"Loading {repo} failed: {_explain(e)}"
@@ -676,10 +673,7 @@ def build():
 
 
 if __name__ == "__main__":
-    user, password = os.environ.get("APP_USERNAME"), os.environ.get("APP_PASSWORD")
-
     build().queue(max_size=16).launch(
-        auth=(user, password) if user and password else None,
-        max_file_size=os.environ.get("MAX_FILE_SIZE", "4gb"),
+        max_file_size="4gb",
         show_error=True,
     )

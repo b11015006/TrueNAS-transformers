@@ -6,7 +6,7 @@ Each adapter module offers:
   presets(task)                                options sent before any field is touched
   load_id(task, repo)                what is loaded for the task: tasks that share it switch
                                      without loading again
-  load(task, repo, device, dtype, trust_remote_code) -> pipeline
+  load(task, repo, device, dtype, memory) -> pipeline
   run(pipe, task, inputs, opts) -> {"raw", and result kinds: text, label, highlight,
                                      annotated, images, audio, srt}
 """

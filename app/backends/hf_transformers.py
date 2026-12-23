@@ -68,7 +68,7 @@ def options(task):
     cls = pipeline_class(task)
 
     call = list(inspect.signature(cls.__call__).parameters.values())[1:]
-    taken = {kw for kw, _ in manifest.input_spec("transformers", task) if kw}
+    taken = {kw for kw, _ in manifest.input_spec(task) if kw}
     if call and call[0].kind in (call[0].POSITIONAL_ONLY, call[0].POSITIONAL_OR_KEYWORD):
         taken.add(call[0].name)  # the main input: inputs, text_inputs, sequences, image...
     taken |= {"self", "args", "kwargs", "inputs", "images", "image", "audios", "videos"}
@@ -215,11 +215,13 @@ def load_id(task, repo):
     return task  # pipeline() builds a different object for each task
 
 
-def load(task, repo, device, dtype, trust_remote_code, memory=None):
+def load(task, repo, device, dtype, memory=None):
     # memory: the diffusers memory options; transformers pipelines don't use them.
+    # Remote code is never run: a repo's own Python would run with the HF token and a
+    # writable cache.
     return pipeline(task, model=hub.model_ref(repo), revision=hub.resolve_revision(repo),
                     device=device, dtype=DTYPES[dtype],
-                    trust_remote_code=trust_remote_code)
+                    trust_remote_code=False)
 
 
 def _sampling_rate(pipe):
@@ -240,7 +242,7 @@ def run(pipe, task, inputs, opts):
 
     args, kwargs = [], {}
 
-    for kw, box in manifest.input_spec("transformers", task):
+    for kw, box in manifest.input_spec(task):
         v = inputs.get(box)
         if box == "audio" and v:
             v = media.decode_audio(v, rate, start, end)

@@ -6,7 +6,6 @@ picker needs only huggingface_hub; a library is imported once a model needs it.
 Usage: python build_manifest.py <out.json>
 """
 
-import inspect
 import json
 import sys
 
@@ -50,30 +49,19 @@ DIFFUSERS_MAPPINGS = {
     "text-to-audio": "AUTO_TEXT2AUDIO_PIPELINES_MAPPING",
 }
 
-# __call__ parameters that are inputs, and the box each fills.
-DIFFUSERS_INPUTS = {"prompt": "text", "image": "image", "mask_image": "image2", "video": "video"}
-
 
 def diffusers_part():
     from diffusers.pipelines import auto_pipeline
 
-    tasks, families = {}, {}
+    tasks, families = [], {}
     for task, mapping_name in DIFFUSERS_MAPPINGS.items():
         mapping = getattr(auto_pipeline, mapping_name, None)
         if not mapping:
             continue
 
-        counts = {}
+        tasks.append(task)
         for family, cls in mapping.items():
             families.setdefault(family, {})[task] = cls.__name__
-
-            params = inspect.signature(cls.__call__).parameters
-            boxes = tuple(sorted(box for name, box in DIFFUSERS_INPUTS.items() if name in params))
-            counts[boxes] = counts.get(boxes, 0) + 1
-
-        # The input boxes most of the task's classes take; shown before a model is chosen.
-        # Once it is, the boxes come from that model's own pipeline class.
-        tasks[task] = {"boxes": list(max(counts, key=counts.get))}
 
     return {"tasks": tasks, "families": families}
 
