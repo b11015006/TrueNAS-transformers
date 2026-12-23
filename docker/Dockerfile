@@ -10,17 +10,11 @@ LABEL org.opencontainers.image.source="https://github.com/b11015006/TrueNAS-tran
       org.opencontainers.image.title="TrueNAS transformers" \
       org.opencontainers.image.description="Gradio app that runs Hugging Face transformers and diffusers models from a local cache"
 
-# Build: the dependencies first, from pyproject.toml alone, so that a change to the code
-# reuses them from the build cache.
-COPY pyproject.toml /tmp/pyproject.toml
-RUN python -c "import tomllib; print(*tomllib.load(open('/tmp/pyproject.toml', 'rb'))['project']['dependencies'], sep='\n')" > /tmp/requirements.txt && \
-    python -m pip install --no-cache-dir --break-system-packages -r /tmp/requirements.txt && \
-    rm /tmp/pyproject.toml /tmp/requirements.txt
-
-# The package, then its manifest.json: task lists and model-class maps of both libraries, so
-# the running app's model picker needs neither library; each is imported when a model needs it.
+# Build: the package with its dependencies, then its manifest.json: task lists and model-class
+# maps of both libraries, so the running app's model picker needs neither library; each is
+# imported when a model needs it.
 RUN --mount=type=bind,target=/src \
-    python -m pip install --no-cache-dir --break-system-packages --no-deps /src && \
+    python -m pip install --no-cache-dir --break-system-packages /src && \
     python -m app.build_manifest
 
 # Runtime: the user, settings and start command. ENV stays below the build steps, so that
