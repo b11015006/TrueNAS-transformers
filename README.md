@@ -6,6 +6,9 @@ through the API.
 
 - **Two libraries, one GPU.** A cached `model_index.json` means diffusers, a `config.json`
   means transformers. Both share one loaded model and one queue, so jobs never overlap.
+- **The model has its own process** ([worker.py](app/worker.py)). Unloading ends it, which frees
+  all its GPU memory and RAM. Running out of GPU memory also ends it, so the next run loads the
+  model again.
 - **Tasks and options come from the libraries**, collected into `manifest.json` during the
   image build. The app reads internal task maps, so both libraries are pinned exactly in
   [requirements.txt](requirements.txt): upgrade them together and run the smoke test.

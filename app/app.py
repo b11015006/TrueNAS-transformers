@@ -3,15 +3,14 @@ or diffusers.
 
 The picker needs only huggingface_hub and manifest.json (written at image build); a
 library is imported the first time a model needs it (see backends/). One model is
-loaded at a time, and loading and running share one queue, so jobs never overlap on
-the GPU. The app is offline: models must already be in the HF cache.
+loaded at a time, in its own process (see worker.py), and loading and running share one
+queue, so jobs never overlap on the GPU. The app is offline: models must already be in
+the HF cache.
 """
 
-import gc
 import json
 import mimetypes
 import threading
-import traceback
 from pathlib import Path
 
 import gradio as gr
@@ -22,11 +21,11 @@ import backends
 import fields
 import hub
 import manifest
-import media
 import outputs
+from worker import Worker, WorkerError
 
 LOCK = threading.Lock()
-NOTHING = {"pipe": None, "key": None, "choice": None, "status": "No model loaded."}
+NOTHING = {"worker": None, "key": None, "choice": None, "status": "No model loaded."}
 STATE = dict(NOTHING)
 
 # The diffusers memory options, in the order of the form and the API.
@@ -226,23 +225,12 @@ def collect_groups(groups, values):
     return opts
 
 
-def _free():
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
-
 def _unload():
+    """End the model's process, which frees all its memory. Hold LOCK."""
+    worker = STATE["worker"]
     STATE.update(NOTHING)
-    _free()
-
-
-def _explain(e):
-    if isinstance(e, torch.OutOfMemoryError):
-        return ("not enough GPU memory. Under Load settings, set Offloading to model and turn on "
-                "VAE tiling, or try a smaller image.")
-
-    return f"{type(e).__name__}: {e}"
+    if worker:
+        worker.stop()
 
 
 def unload():
@@ -335,25 +323,19 @@ def _ensure_loaded(*choice):
     """Load the chosen model unless it is the loaded one (any other is unloaded first), and
     return the task. Hold LOCK."""
     key, task = _model_key(*choice)
-    if STATE["key"] == key:
+    if STATE["key"] == key and STATE["worker"].alive():
         STATE["choice"] = (task, *choice[1:])
         return task
 
     library, load_id, repo, device, dtype, memory = key
     _unload()
 
-    error = None
     try:
-        pipe = backends.get(library).load(task, repo, device, dtype, memory=dict(memory))
-    except Exception as e:
-        traceback.print_exc()
-        error = f"Loading {repo} failed: {_explain(e)}"
+        worker = Worker(library, task, repo, device, dtype, dict(memory))
+    except WorkerError as e:
+        raise gr.Error(f"Loading {repo} failed: {e}")
 
-    if error:  # outside except: until then the exception holds the half-loaded model
-        _unload()
-        raise gr.Error(error)
-
-    STATE.update(pipe=pipe, key=key, choice=(task, *choice[1:]),
+    STATE.update(worker=worker, key=key, choice=(task, *choice[1:]),
                  status=f"Loaded `{repo}` ({library}, {load_id}) on {device} ({dtype}).")
 
     return task
@@ -420,27 +402,23 @@ def run(task, repo, device, dtype, text, image, image2, audio, video, start, end
         task = _ensure_loaded(*choice)
         library = STATE["key"][0]
 
-        error = None
         try:
-            out = backends.get(library).run(STATE["pipe"], task, inputs, opts)
-        except Exception as e:
-            traceback.print_exc()
-            error = _explain(e)
-
-        if error:  # outside except, as in _ensure_loaded: frees what the run had allocated
-            _free()
-            raise gr.Error(error)
+            out = STATE["worker"].run(task, inputs, opts)
+        except WorkerError as e:
+            if e.ended:
+                _unload()
+                raise gr.Error(f"{e} The model was unloaded.")
+            raise gr.Error(str(e))
 
         status = STATE["status"]
 
-    images = list(out.get("images") or [])
-    raw = media.to_jsonable(out["raw"], images if not out.get("images") else [])
+    images = out["images"]
     kinds = manifest.output_kinds(library, task)
 
     # Images the task's own components don't show (e.g. a depth map) go to the gallery.
     show_gallery = "images" in kinds or (bool(images) and "annotated" not in kinds)
 
-    return (status, raw,
+    return (status, out["raw"],
             gr.update(value=images or None, visible=show_gallery), out.get("audio"),
             out.get("srt"), out.get("text"), out.get("label"), out.get("highlight"),
             out.get("annotated"))

@@ -268,5 +268,21 @@ check("past results include uploads", any(p["caption"].endswith("/mask.png")
                                           for p in client.predict(api_name="/history")[0]))
 check("diffusers imported once needed", client.predict(api_name="/libraries") == ["diffusers", "transformers"],
       client.predict(api_name="/libraries"))
+
+
+def model_processes():
+    """How many processes hold a model (see app/worker.py)."""
+    found = 0
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            found += b"multiprocessing.spawn" in path.read_bytes()
+        except OSError:
+            pass  # it has just ended
+    return found
+
+
+# Unloading ends the model's process: only that surely frees its memory.
+check("one process holds the model", model_processes() == 1, model_processes())
 print(client.predict(api_name="/unload"))
+check("unload ends the model's process", model_processes() == 0, model_processes())
 sys.exit(1 if failures else 0)
